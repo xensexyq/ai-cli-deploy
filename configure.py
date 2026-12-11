@@ -20,7 +20,9 @@ except ModuleNotFoundError:
     tomllib = None
 
 START, END = '# >>> AI CLI >>>', '# <<< AI CLI <<<'
-BLOCK = re.compile(r'^# >>> AI CLI >>>\n.*?^# <<< AI CLI <<<[^\n]*\n?', re.M | re.S)
+BLOCK = re.compile(r'^# >>> AI CLI >>>\r?\n.*?^# <<< AI CLI <<<[^\n]*\n?', re.M | re.S)
+PRESERVE_MARKER = '# AI CLI preserve-settings'
+BASH_DEFINITION = r'(?m)^[ \t]*(?:{name}[ \t]*\(|(?:function|alias)[ \t]+{name}(?=[\s(=]|$))'
 PACKAGE = Path(__file__).resolve().parent
 
 
@@ -54,7 +56,7 @@ def migrate_desktop_shortcuts(old, shell):
                 rf'(?m)^{source}(?=\(\) \{{ [^\n]+/codex-desktop-switch[\x27"]? '
                 rf'{provider} "\$@"; \}}\r?$)'
             )
-            definition = r'(?m)^[ \t]*(?:{name}[ \t]*\(|(?:function|alias)[ \t]+{name}(?=[\s(=]|$))'
+            definition = BASH_DEFINITION
             replacement = target
         else:
             generated = (
@@ -118,13 +120,31 @@ def endpoint(value):
 
 
 def prepare(root, shell, profile, codex_key=None, claude_key=None,
-            codex_url=None, claude_url=None, model=None, non_interactive=False):
+            codex_url=None, claude_url=None, model=None, non_interactive=False,
+            preserve_settings=False):
     root, profile = Path(root), Path(profile).resolve()
     old, encoding = read_profile(profile, shell)
-    old = old.replace('\r\n', '\n')
+    if not preserve_settings:
+        old = old.replace('\r\n', '\n')
     if len(BLOCK.findall(old)) != old.count(START) or old.count(START) != old.count(END):
         raise ValueError('启动配置中的 AI CLI 标记不完整，请先修复；未修改配置。')
     old = migrate_desktop_shortcuts(old, shell)
+    if preserve_settings:
+        if shell != 'bash' or tomllib is None:
+            raise ValueError('--preserve-settings 需要 Bash 和 Python 3.11 或更新版本。')
+        updated = old
+        # An existing installer block can be the only source of credentials.
+        if all(block[0].splitlines()[1] == PRESERVE_MARKER for block in BLOCK.finditer(old)):
+            unmanaged = BLOCK.sub('', old)
+            for name in ('codexgpt', 'codexduck', 'ai-status'):
+                if re.search(BASH_DEFINITION.format(name=name), unmanaged):
+                    raise ValueError(f'启动配置已定义 {name}。请先解决命令冲突。')
+            content = read_text(PACKAGE / 'templates' / 'bash-preserve.sh').rstrip('\n')
+            if unmanaged and not unmanaged.endswith('\n'):
+                unmanaged += '\n'
+            updated = unmanaged + '\n'.join((START, PRESERVE_MARKER, content, END, ''))
+        validate_profile(updated, shell)
+        return [(profile, updated, encoding)]
     codex_home = Path(os.environ.get('CODEX_HOME') or root / '.codex').expanduser()
     claude_dir = Path(os.environ.get('CLAUDE_CONFIG_DIR') or root / '.claude')
     settings = (claude_dir / 'settings.json').resolve()
@@ -250,6 +270,8 @@ def main():
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--skip-install', action='store_true')
     parser.add_argument('--non-interactive', action='store_true')
+    parser.add_argument('--preserve-settings', action='store_true',
+                        help='configure Bash shortcuts using the existing Codex and Claude settings')
     parser.add_argument('--codex-base-url')
     parser.add_argument('--claude-base-url')
     parser.add_argument('--codex-model')
@@ -258,6 +280,11 @@ def main():
     args = parser.parse_args()
     if args.dry_run and not args.migrate_desktop_shortcuts:
         parser.error('--dry-run requires --migrate-desktop-shortcuts')
+    if args.preserve_settings and (
+        args.migrate_desktop_shortcuts or args.codex_base_url is not None
+        or args.claude_base_url is not None or args.codex_model is not None
+    ):
+        parser.error('--preserve-settings already migrates desktop shortcuts and cannot take settings overrides')
     if args.shell == 'powershell' and not args.profile:
         parser.error('请通过 setup-windows.ps1 运行，以确定当前 PowerShell 的 $PROFILE。')
     root = Path.home()
@@ -275,10 +302,17 @@ def main():
         return
     plan = prepare(root, args.shell, profile, codex_url=args.codex_base_url,
                    claude_url=args.claude_base_url, model=args.codex_model,
-                   non_interactive=args.non_interactive)
+                   non_interactive=args.non_interactive, preserve_settings=args.preserve_settings)
     if not args.skip_install:
         install()
     commit(plan)
+    if args.preserve_settings:
+        print('配置完成。执行 source ~/.bashrc 加载命令。')
+        if PRESERVE_MARKER in plan[0][1].splitlines():
+            print('codexgpt 使用 OpenAI，codexduck 使用 DuckCoding。')
+        else:
+            print('沿用现有 AI CLI 启动区块。')
+        return
     print('\n配置完成。Linux：source ~/.bashrc；PowerShell：. $PROFILE')
     print('先执行 ai-status 检查密钥是否已填写。订阅首次登录：codex login')
     print('codex / codexgpt：ChatGPT 订阅；codexduck：DuckCoding；claude：DuckCoding 的 Claude Code')

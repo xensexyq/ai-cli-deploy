@@ -97,6 +97,113 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(fail.returncode, 1)
         self.assertFalse(fail.stdout)
 
+    def test_preserve_settings_keeps_an_existing_cli_block(self):
+        original = (
+            b'export KEEP_ME=yes\n'
+            b'# codex-provider-switch:start\n'
+            b'codexduck() { /my/bin/codex-desktop-switch duck "$@"; }\n'
+            b'# codex-provider-switch:end\n'
+            b'# >>> AI CLI >>>\n'
+            b'export DUCKCODING_API_KEY=only-copy-of-key\n'
+            b'export ANTHROPIC_AUTH_TOKEN=only-copy-of-token\n'
+            b'codex() { codexduck "$@"; }\n'
+            b'# <<< AI CLI <<<\n'
+        )
+        self.rc.write_bytes(original)
+        command = ['bash', str(PACKAGE / 'setup-linux.sh'), '--preserve-settings',
+                   '--skip-install', '--non-interactive']
+        result = subprocess.run(command, env=dict(os.environ, HOME=str(self.root)),
+                                text=True, capture_output=True, check=True)
+        self.assertNotIn('only-copy-of', result.stdout)
+        self.assertEqual(self.rc.read_bytes(),
+                         original.replace(b'codexduck() { /my/bin', b'codexdesktopduck() { /my/bin'))
+
+    def test_preserve_settings_updates_only_the_shell_block(self):
+        home = self.root / '.codex'
+        protected = {
+            home / 'config.toml': b'model = "personal-openai"\r\nmodel_reasoning_effort = "xhigh"\r\nmodel_provider = "openai"\r\n',
+            home / 'openai.provider.toml': b'model = "older-openai"\nmodel_reasoning_effort = "low"\n',
+            home / 'duckcoding.provider.toml': (
+                b'model = "personal-duck"\nmodel_reasoning_effort = "medium"\n'
+                b'[model_providers.duckcoding]\nname = "DuckCoding"\n'
+                b'base_url = "https://example.invalid/custom/v1"\n'
+                b'wire_api = "responses"\nenv_key = "CUSTOM_DUCK_KEY"\n'
+            ),
+            home / 'shared.config.toml': b'[features]\nmemories = true\n',
+            home / '.env': b'CUSTOM_DUCK_KEY=private-fixture-key\n',
+            self.settings: b'{ "model": "opus", "env": {"ANTHROPIC_AUTH_TOKEN": "private-claude"} }\n',
+            self.settings.parent / '.credentials.json': b'{"test":"claude-auth"}\n',
+            self.auth: self.auth.read_bytes(),
+            self.legacy: self.legacy.read_bytes(),
+        }
+        for path, value in protected.items():
+            path.write_bytes(value)
+        (home / '.env').chmod(0o600)
+        original = (
+            b'export KEEP_ME=yes\n'
+            b'# codex-provider-switch:start\n'
+            b'codexduck() { /my/bin/codex-desktop-switch duck "$@"; }\n'
+            b'# codex-provider-switch:end\n'
+        )
+        self.rc.write_bytes(original)
+        command = ['bash', str(PACKAGE / 'setup-linux.sh'), '--preserve-settings',
+                   '--skip-install', '--non-interactive']
+        env = dict(os.environ, HOME=str(self.root))
+        first = subprocess.run(command, env=env, text=True, capture_output=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        installed = self.rc.read_bytes()
+        subprocess.run(command, env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(self.rc.read_bytes(), installed)
+        backup, = self.root.glob('.bashrc.bak.*')
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.root.rglob('*.bak.*')), [backup])
+        self.assertNotIn(b'private-fixture-key', installed)
+        self.assertNotIn(b'private-claude', installed)
+
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        for name in ('codex', 'claude'):
+            executable = bin_dir / name
+            executable.write_text(
+                '#!/usr/bin/env python3\nimport json, os, sys\n'
+                'print(json.dumps([sys.argv[1:], os.getenv("KEEP_ME"), '
+                'os.getenv("OPENAI_API_KEY"), os.getenv("ANTHROPIC_API_KEY"), '
+                'sys.stdin.read()]))\n'
+            )
+            executable.chmod(0o700)
+        commands = (
+            'source "$1"; source "$1"; type codexdesktopduck >/dev/null; '
+            'codex --version; claude -p "a prompt"; '
+            'printf piped | codexgpt exec "two words"; codexduck exec "duck prompt"'
+        )
+        env.update(PATH=str(bin_dir) + ':' + env['PATH'], OPENAI_API_KEY='existing-openai',
+                   ANTHROPIC_API_KEY='existing-claude')
+        result = subprocess.run(['bash', '-c', commands, 'test', str(self.rc)], env=env,
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True, check=True)
+        plain, claude, openai, duck = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(plain, [['--version'], 'yes', 'existing-openai', 'existing-claude', ''])
+        self.assertEqual(claude, [['-p', 'a prompt'], 'yes', 'existing-openai', 'existing-claude', ''])
+        self.assertEqual(openai[0][-2:], ['exec', 'two words'])
+        self.assertIn('model_provider="openai"', openai[0])
+        self.assertIn('model="personal-openai"', openai[0])
+        self.assertIn('model_reasoning_effort="xhigh"', openai[0])
+        self.assertIsNone(openai[2])
+        self.assertEqual(openai[4], 'piped')
+        subprocess.run(['bash', '-ec', (
+            'codex() { :; }; claude() { :; }; source "$1"; '
+            'declare -F codex claude >/dev/null'
+        ), 'test', str(self.rc)], env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(duck[0][-2:], ['exec', 'duck prompt'])
+        self.assertIn('model_provider="duckcoding"', duck[0])
+        self.assertIn('model="personal-duck"', duck[0])
+        self.assertIn('model_reasoning_effort="medium"', duck[0])
+        self.assertIn('model_providers.duckcoding.base_url="https://example.invalid/custom/v1"', duck[0])
+        self.assertIn('model_providers.duckcoding.env_key="CUSTOM_DUCK_KEY"', duck[0])
+        for path, value in protected.items():
+            self.assertEqual(path.read_bytes(), value, path)
+        self.assertEqual((home / '.env').stat().st_mode & 0o777, 0o600)
+
     def test_powershell_output(self):
         key = "test-a'b$variable;中文"
         profile = self.configure(shell='powershell', codex_key=key)

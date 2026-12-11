@@ -12,9 +12,11 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 
 import codex_config_merge
 
@@ -239,7 +241,7 @@ def update_shell_rc(old: str, block: str) -> str:
     return prefix + block + "\n"
 
 
-def atomic_write(path: Path, data: bytes, mode: int) -> None:
+def atomic_write(path: Path, data: bytes, mode: int, *, create_only: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=".provider-switch-", dir=path.parent)
     try:
@@ -248,10 +250,141 @@ def atomic_write(path: Path, data: bytes, mode: int) -> None:
             temporary.flush()
             os.fsync(temporary.fileno())
         os.chmod(temporary_name, mode)
-        os.replace(temporary_name, path)
+        if create_only:
+            os.link(temporary_name, path)
+        else:
+            os.replace(temporary_name, path)
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)
+
+
+def existing_preserved_file(path: Path) -> os.stat_result | None:
+    for parent in reversed(path.parents):
+        try:
+            parent_mode = parent.lstat().st_mode
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(parent_mode):
+            raise ValueError(f"Refusing to use symlinked directory: {parent}")
+        if not stat.S_ISDIR(parent_mode):
+            raise ValueError(f"Expected a directory: {parent}")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"Refusing to use symlink: {path}")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Expected a regular file: {path}")
+    return info
+
+
+def validate_preserved_helper(path: Path, info: os.stat_result) -> None:
+    if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ValueError(
+            f"Provider helper must be owned by the current user without group or other write access: {path}"
+        )
+    if not os.access(path, os.R_OK | os.X_OK):
+        raise ValueError(f"Provider helper must be readable and executable: {path}")
+    if path.suffix == ".py":
+        try:
+            compile(path.read_bytes(), str(path), "exec")
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(f"Invalid Python syntax in provider helper: {path}") from exc
+    else:
+        result = subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-n", "--", str(path)],
+            env={},
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode:
+            raise ValueError(f"Invalid Bash syntax in provider helper: {path}")
+
+
+def parse_preserved_toml(text: str, path: Path) -> dict:
+    import tomllib
+
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"Invalid TOML in {path}: {exc}") from exc
+
+
+def duck_env_key(data: dict, path: Path) -> str:
+    providers = data.get("model_providers")
+    duck = providers.get("duckcoding") if isinstance(providers, dict) else None
+    if not isinstance(duck, dict):
+        raise ValueError(f"Expected [model_providers.duckcoding] in {path}")
+    env_key = duck.get("env_key")
+    if not isinstance(env_key, str) or not ENV_KEY_RE.fullmatch(env_key):
+        raise ValueError(f"Invalid DuckCoding env_key in {path}")
+    base_url = duck.get("base_url")
+    if not isinstance(base_url, str):
+        raise ValueError(f"Expected a DuckCoding HTTP(S) base_url in {path}")
+    try:
+        url = urlsplit(base_url)
+        valid_url = url.scheme in ("http", "https") and bool(url.hostname)
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise ValueError(f"Expected a DuckCoding HTTP(S) base_url in {path}")
+    if duck.get("wire_api") != "responses":
+        raise ValueError(f"Expected DuckCoding wire_api = 'responses' in {path}")
+    return env_key
+
+
+def install_linux_preserving_settings(args: argparse.Namespace) -> None:
+    codex_home = args.codex_home.expanduser().absolute()
+    bin_dir = args.bin_dir.expanduser().absolute()
+    config_path = codex_home / "config.toml"
+    config_exists = existing_preserved_file(config_path) is not None
+    if config_exists:
+        codex_config_merge.validate_toml(config_path.read_text(encoding="utf-8"), config_path)
+
+    pending: list[tuple[Path, bytes, int]] = []
+    for name in LINUX_SCRIPT_NAMES:
+        target = bin_dir / name
+        info = existing_preserved_file(target)
+        if info is None:
+            pending.append((target, (ROOT / name).read_bytes(), 0o755))
+        else:
+            validate_preserved_helper(target, info)
+            print(f"Unchanged: {target}")
+
+    overlays: dict[str, tuple[Path, str]] = {}
+    for name, content in provider_overlays(args).items():
+        target = codex_home / name
+        if existing_preserved_file(target) is None:
+            pending.append((target, content, 0o600))
+        else:
+            content = target.read_bytes()
+            print(f"Unchanged: {target}")
+        overlays[name] = (target, content.decode())
+
+    shared = overlays["shared.config.toml"]
+    for provider in ("openai", "duckcoding"):
+        overlay = overlays[f"{provider}.provider.toml"]
+        data = parse_preserved_toml(overlay[1], overlay[0])
+        if data.get("model_provider") != provider:
+            raise ValueError(f"Expected model_provider = {provider!r} in {overlay[0]}")
+        # Exercise the overlay syntax without feeding the active config to the merger.
+        merged = codex_config_merge.merge_text("", [overlay, shared])
+        effective = parse_preserved_toml(merged, overlay[0])
+        if effective.get("model_provider") != provider:
+            raise ValueError(f"Overlays in {overlay[0]} and {shared[0]} do not select {provider!r}")
+        if provider == "duckcoding" and duck_env_key(data, overlay[0]) != duck_env_key(effective, shared[0]):
+            raise ValueError(f"Shared settings in {shared[0]} change the DuckCoding env_key from {overlay[0]}")
+        if provider == "openai" and not config_exists:
+            pending.append((config_path, merged.encode(), 0o600))
+
+    if config_exists:
+        print(f"Unchanged: {config_path}")
+    for target, content, mode in pending:
+        print(f"Install or update: {target}")
+        if not args.dry_run:
+            atomic_write(target, content, mode, create_only=True)
 
 
 def install_linux(args: argparse.Namespace) -> None:
@@ -457,10 +590,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duck-base-url", default="https://api.duckcoding.ai/v1")
     parser.add_argument("--duck-env-key", default="DUCKCODING_API_KEY")
     parser.add_argument("--replace", action="store_true")
+    parser.add_argument(
+        "--preserve-settings",
+        action="store_true",
+        help="With Linux --no-shell, validate existing settings and install only missing files",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.platform == "auto":
         args.platform = "windows" if os.name == "nt" else "linux"
+    if args.preserve_settings and (args.platform != "linux" or not args.no_shell or args.replace):
+        parser.error("--preserve-settings requires Linux --no-shell and cannot be used with --replace")
     if args.bin_dir is None:
         args.bin_dir = (
             args.codex_home / "bin"
@@ -488,6 +628,8 @@ def main() -> int:
     try:
         if args.platform == "windows":
             install_windows(args)
+        elif args.preserve_settings:
+            install_linux_preserving_settings(args)
         else:
             install_linux(args)
     except (OSError, ValueError) as exc:

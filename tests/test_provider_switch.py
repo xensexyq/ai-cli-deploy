@@ -406,6 +406,142 @@ class LinuxProviderSwitchTests(unittest.TestCase):
         self.run_setup("--no-shell")
         self.assertFalse(self.shell_rc.exists())
 
+    def test_preserve_settings_adopts_local_linux_runtime_and_custom_overlays(self):
+        self.run_setup("--no-shell")
+        merger = self.bin_dir / "codex_config_merge.py"
+        legacy = merger.read_bytes().replace(
+            b"    with exclusive_lock(lock_path):\n",
+            b'    with lock_path.open("r+") as lock_file:\n'
+            b"        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)\n",
+        )
+        files = {
+            self.codex_home / "config.toml": (
+                b'# Keep the active config\r\nmodel_provider = "openai"\r\n'
+                b'model = "gpt-6.2-sol"\r\nmodel_reasoning_effort = "high"\r\n'
+            ),
+            self.codex_home / "openai.provider.toml": (
+                b'# Preferred model\nmodel_provider = "openai"\n'
+                b'model = "gpt-6-sol"\nmodel_reasoning_effort = "high"\n'
+            ),
+            self.codex_home / "duckcoding.provider.toml": (
+                b'model_provider = "duckcoding"\nmodel = "gpt-6-sol"\n'
+                b'model_reasoning_effort = "high"\n\n[model_providers.duckcoding]\n'
+                b'name = "Custom Duck"\nbase_url = "https://custom.example.invalid/v1"\n'
+                b'wire_api = "responses"\nenv_key = "MY_DUCK_KEY"\n'
+            ),
+            self.codex_home / "shared.config.toml": (
+                b"# Keep my preferences\n[features]\nmemories = false\n"
+            ),
+            self.shell_rc: b"\xff invalid UTF-8 profile\n",
+            merger: legacy,
+        }
+        for target, content in files.items():
+            target.write_bytes(content)
+        (self.codex_home / "config.toml").chmod(0o400)
+        original_stats = {target: target.stat() for target in files}
+
+        for extra in (("--dry-run",), ()):
+            result = self.run_setup("--no-shell", "--preserve-settings", *extra)
+            self.assertNotIn("Install or update:", result.stdout)
+            for target, content in files.items():
+                with self.subTest(extra=extra, target=target.name):
+                    self.assertEqual(target.read_bytes(), content)
+                    after = target.stat()
+                    self.assertEqual(after.st_ino, original_stats[target].st_ino)
+                    self.assertEqual(after.st_mtime_ns, original_stats[target].st_mtime_ns)
+                    self.assertEqual(after.st_mode, original_stats[target].st_mode)
+
+    def test_preserve_settings_reports_and_installs_only_missing_files(self):
+        config = self.codex_home / "config.toml"
+        original = config.read_bytes()
+        dry_run = self.run_setup("--no-shell", "--preserve-settings", "--dry-run")
+        self.assertEqual(dry_run.stdout.count("Install or update:"), 7)
+        self.assertNotIn(f"Install or update: {config}", dry_run.stdout)
+        self.assertFalse(self.bin_dir.exists())
+        self.assertEqual(
+            sorted(p.name for p in self.codex_home.iterdir()),
+            ["config.toml", "state_5.sqlite"],
+        )
+
+        self.run_setup("--no-shell", "--preserve-settings")
+        self.assertEqual(config.read_bytes(), original)
+        self.assertTrue((self.bin_dir / "codex-desktop-switch").is_file())
+        self.assertTrue((self.codex_home / "duckcoding.provider.toml").is_file())
+        self.assertFalse((self.codex_home / "config.toml.switch.lock").exists())
+
+    def test_preserve_settings_creates_an_openai_config_if_missing(self):
+        config = self.codex_home / "config.toml"
+        config.unlink()
+        result = self.run_setup("--no-shell", "--preserve-settings", "--model", "custom-model")
+        self.assertIn(f"Install or update: {config}", result.stdout)
+        active = tomllib.loads(config.read_text())
+        self.assertEqual(active["model_provider"], "openai")
+        self.assertEqual(active["model"], "custom-model")
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+
+    def test_preserve_settings_rejects_unsafe_paths_before_installing(self):
+        for name in ("config.toml", "openai.provider.toml", "shared.config.toml", "duckcoding.provider.toml"):
+            with self.subTest(name=name):
+                path = self.codex_home / name
+                original = path.read_bytes() if path.exists() else None
+                path.unlink(missing_ok=True)
+                destination = self.home / "elsewhere"
+                path.symlink_to(destination)
+                rejected = self.run_setup("--no-shell", "--preserve-settings", check=False)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertIn("symlink", rejected.stderr.lower())
+                self.assertFalse(self.bin_dir.exists())
+                self.assertFalse(destination.exists())
+                path.unlink()
+                if original is not None:
+                    path.write_bytes(original)
+
+        self.bin_dir.parent.mkdir()
+        self.bin_dir.symlink_to(self.home / "unknown-bin", target_is_directory=True)
+        rejected = self.run_setup("--no-shell", "--preserve-settings", "--dry-run", check=False)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("symlink", rejected.stderr.lower())
+        self.assertFalse((self.codex_home / "openai.provider.toml").exists())
+
+    def test_preserve_settings_rejects_invalid_runtime_or_overlays(self):
+        self.run_setup("--no-shell")
+        switcher = self.bin_dir / "codex-switch"
+        merger = self.bin_dir / "codex_config_merge.py"
+        config = self.codex_home / "config.toml"
+        duck = self.codex_home / "duckcoding.provider.toml"
+        shared = self.codex_home / "shared.config.toml"
+        cases = (
+            (switcher, switcher.read_bytes(), 0o644),
+            (switcher, b"#!/bin/bash\nif then\n", 0o755),
+            (switcher, switcher.read_bytes(), 0o777),
+            (merger, b"def missing_colon()\n    pass\n", 0o755),
+            (config, b'model_provider = "openai\n', 0o600),
+            (duck, b'model_provider = "openai"\n', 0o600),
+            (duck, duck.read_bytes().replace(b"DUCKCODING_API_KEY", b"1INVALID"), 0o600),
+            (shared, b'model_provider = "openai"\n', 0o600),
+        )
+        for target, content, mode in cases:
+            with self.subTest(target=target.name, mode=mode, content=content[:40]):
+                original = target.read_bytes()
+                original_mode = stat.S_IMODE(target.stat().st_mode)
+                target.write_bytes(content)
+                target.chmod(mode)
+                rejected = self.run_setup("--no-shell", "--preserve-settings", "--dry-run", check=False)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertIn(target.name, rejected.stderr)
+                self.assertNotIn("Install or update:", rejected.stdout)
+                self.assertEqual(target.read_bytes(), content)
+                target.write_bytes(original)
+                target.chmod(original_mode)
+
+    def test_preserve_settings_requires_linux_no_shell_and_disallows_replace(self):
+        for options in ((), ("--no-shell", "--replace"), ("--no-shell", "--platform", "windows")):
+            with self.subTest(options=options):
+                rejected = self.run_setup("--preserve-settings", *options, check=False)
+                self.assertEqual(rejected.returncode, 2)
+                self.assertIn("--preserve-settings", rejected.stderr)
+                self.assertFalse(self.bin_dir.exists())
+
     def test_no_shell_upgrades_and_backs_up_stock_legacy_desktop_runtime(self):
         legacy = (ROOT / "tests/fixtures/provider-desktop-switch-8323f77").read_bytes()
         self.bin_dir.mkdir(parents=True)
