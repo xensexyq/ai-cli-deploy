@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex Provider Switch"
+  short_description: "Switch OpenAI and DuckCoding without losing local state"
+  default_prompt: "Use $codex-provider-switch to install or verify Linux or Windows provider shortcuts that keep one CODEX_HOME and shared local memories."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,10 @@
+{
+  "imported_repository": "xensexyq/codex-provider-switch",
+  "imported_commit": "8323f77c1b628cf0960cd55cd49033f67d7a2ac7",
+  "original_skill_extraction": {
+    "source_head": "422ceae9f73e833358939ebea7185de83aee7dae",
+    "split_head": "56c3691daf0c87afee51c79a5d904151231b0d14",
+    "source_url": "https://github.com/xensexyq/xcodex-skills",
+    "source_prefix": "skills/codex-provider-switch"
+  }
+}

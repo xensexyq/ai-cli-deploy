@@ -14,6 +14,11 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
+
 START, END = '# >>> AI CLI >>>', '# <<< AI CLI <<<'
 BLOCK = re.compile(r'^# >>> AI CLI >>>\n.*?^# <<< AI CLI <<<[^\n]*\n?', re.M | re.S)
 PACKAGE = Path(__file__).resolve().parent
@@ -21,6 +26,61 @@ PACKAGE = Path(__file__).resolve().parent
 
 def read_text(path):
     return path.read_text(encoding='utf-8-sig') if path.exists() else ''
+
+
+def read_profile(path, shell):
+    data = path.read_bytes() if path.exists() else b''
+    if shell == 'powershell' and data.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return data.decode('utf-16'), 'utf-16'
+    return data.decode('utf-8-sig'), 'utf-8-sig' if shell == 'powershell' else 'utf-8'
+
+
+def migrate_desktop_shortcuts(old, shell):
+    """Rename only desktop commands generated inside the former provider block."""
+    marker = '# codex-provider-switch:' + ('windows:' if shell == 'powershell' else '')
+    begin, end = marker + 'start', marker + 'end'
+    lines = old.splitlines(keepends=True)
+    markers = [i for i, line in enumerate(lines) if line.rstrip('\r\n') in (begin, end)]
+    if not markers:
+        return old
+    if [lines[i].rstrip('\r\n') for i in markers] != [begin, end]:
+        raise ValueError('旧 Codex 桌面切换区块的标记不完整，请先修复启动配置。')
+    start, stop = markers
+    body = ''.join(lines[start + 1:stop])
+    for suffix, provider in (('gpt', 'openai'), ('duck', 'duck')):
+        source, target = 'codex' + suffix, 'codexdesktop' + suffix
+        if shell == 'bash':
+            generated = (
+                rf'(?m)^{source}(?=\(\) \{{ [^\n]+/codex-desktop-switch[\x27"]? '
+                rf'{provider} "\$@"; \}}\r?$)'
+            )
+            definition = r'(?m)^[ \t]*(?:{name}[ \t]*\(|(?:function|alias)[ \t]+{name}(?=[\s(=]|$))'
+            replacement = target
+        else:
+            generated = (
+                rf"(?mi)^function {source}(?= \{{ & \(Join-Path \$codexProviderSwitchBin "
+                rf"'{source}\.cmd'\) @args \}}\r?$)"
+            )
+            definition = r'(?mi)^[ \t]*(?:function|set-alias|new-alias)[ \t]+(?:-Name[ \t]+)?{name}(?=[\s{{=]|$)'
+            replacement = 'function ' + target
+        body, count = re.subn(generated, replacement, body)
+        if count > 1 or re.search(definition.format(name=source), body):
+            raise ValueError(f'请手动迁移旧 Codex 桌面区块中的自定义命令 {source}。')
+        if count and re.search(definition.format(name=target), old):
+            raise ValueError(f'启动配置已定义 {target}。请先解决命令冲突。')
+    return ''.join(lines[:start + 1]) + body + ''.join(lines[stop:])
+
+
+def validate_profile(content, shell):
+    if shell == 'bash':
+        subprocess.run(['bash', '-n'], input=content, text=True, check=True, capture_output=True)
+    elif shutil.which('pwsh'):
+        parse_command = ('$tokens=$null; $errors=$null; '
+                         '[void][System.Management.Automation.Language.Parser]::ParseInput('
+                         '[Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors); '
+                         'if ($errors.Count) { exit 1 }')
+        subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', parse_command],
+                       input=content, text=True, check=True, capture_output=True)
 
 
 def literal(text, name, shell):
@@ -60,16 +120,19 @@ def endpoint(value):
 def prepare(root, shell, profile, codex_key=None, claude_key=None,
             codex_url=None, claude_url=None, model=None, non_interactive=False):
     root, profile = Path(root), Path(profile).resolve()
-    old = read_text(profile)
+    old, encoding = read_profile(profile, shell)
+    old = old.replace('\r\n', '\n')
     if len(BLOCK.findall(old)) != old.count(START) or old.count(START) != old.count(END):
         raise ValueError('启动配置中的 AI CLI 标记不完整，请先修复；未修改配置。')
+    old = migrate_desktop_shortcuts(old, shell)
+    codex_home = Path(os.environ.get('CODEX_HOME') or root / '.codex').expanduser()
     claude_dir = Path(os.environ.get('CLAUDE_CONFIG_DIR') or root / '.claude')
     settings = (claude_dir / 'settings.json').resolve()
     raw_settings = read_text(settings)
     data = json.loads(raw_settings) if raw_settings else {}
     if not isinstance(data, dict) or not isinstance(data.get('env', {}), dict):
         raise ValueError('Claude settings.json 必须是 JSON 对象，env 也必须是对象。')
-    legacy = root / '.codex/duckcoding-env.sh'
+    legacy = codex_home / 'duckcoding-env.sh'
     saved_codex = (literal(old, 'DUCKCODING_API_KEY', shell)
                    or literal(read_text(legacy), 'DUCKCODING_API_KEY', 'bash')
                    or os.environ.get('DUCKCODING_API_KEY', ''))
@@ -103,31 +166,30 @@ def prepare(root, shell, profile, codex_key=None, claude_key=None,
     template = read_text(PACKAGE / 'templates' / ('bash.sh' if shell == 'bash' else 'powershell.ps1'))
     content = template.replace('@@EXPORTS@@', assignments).replace('@@CODEX_URL@@', codex_url)
     updated = BLOCK.sub('', old).rstrip('\n') + '\n\n' + START + '\n' + content.rstrip('\n') + '\n' + END + '\n'
-    if shell == 'bash':
-        subprocess.run(['bash', '-n'], input=updated, text=True, check=True, capture_output=True)
-    elif shutil.which('pwsh'):
-        # Parse only; never execute the profile while validating it.
-        parse_command = ('$tokens=$null; $errors=$null; '
-                         '[void][System.Management.Automation.Language.Parser]::ParseInput('
-                         '[Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors); '
-                         'if ($errors.Count) { exit 1 }')
-        subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', parse_command],
-                       input=updated, text=True, check=True, capture_output=True)
+    validate_profile(updated, shell)
     # Profile keys are the source of authentication, retaining all unrelated settings.
     cleaned = json.loads(json.dumps(data))
     for name in ('ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN'):
         cleaned.get('env', {}).pop(name, None)
     if 'env' in cleaned and not cleaned['env']:
         del cleaned['env']
-    plan = [(profile, updated, 'utf-8-sig' if shell == 'powershell' else 'utf-8')]
-    config = root / '.codex/config.toml'
+    plan = [(profile, updated, encoding)]
+    config = codex_home / 'config.toml'
     existing = read_text(config)
-    head, sep, tail = existing.partition('[')
+    table = re.search(r'(?m)^[ \t]*\[\[?[^\r\n]+\]\]?[ \t]*(?:#.*)?$', existing)
+    table_start = table.start() if table else len(existing)
+    head, tail = existing[:table_start], existing[table_start:]
     for name, value in (('model', 'gpt-6.1-sol'), ('model_reasoning_effort', 'high')):
         line = name + ' = "' + value + '"'
-        pattern = r'^' + name + r'\s*=.*$'
+        pattern = rf"""^[ \t]*(?:{name}|"{name}"|'{name}')[ \t]*=.*$"""
         head = re.sub(pattern, line, head, flags=re.M) if re.search(pattern, head, re.M) else line + '\n' + head
-    plan.append((config, head + sep + tail, 'utf-8'))
+    if tomllib is not None:
+        try:
+            tomllib.loads(existing)
+            tomllib.loads(head + tail)
+        except tomllib.TOMLDecodeError:
+            raise ValueError('Codex TOML 配置无效或无法安全合并，请检查配置。') from None
+    plan.append((config, head + tail, 'utf-8'))
     if cleaned != data:
         plan.append((settings, json.dumps(cleaned, ensure_ascii=False, indent=2) + '\n', 'utf-8'))
     # Preserve the legacy path for any old source statements, but retire its secret.
@@ -191,11 +253,26 @@ def main():
     parser.add_argument('--codex-base-url')
     parser.add_argument('--claude-base-url')
     parser.add_argument('--codex-model')
+    parser.add_argument('--migrate-desktop-shortcuts', action='store_true')
+    parser.add_argument('--dry-run', action='store_true', help='preview --migrate-desktop-shortcuts')
     args = parser.parse_args()
+    if args.dry_run and not args.migrate_desktop_shortcuts:
+        parser.error('--dry-run requires --migrate-desktop-shortcuts')
     if args.shell == 'powershell' and not args.profile:
         parser.error('请通过 setup-windows.ps1 运行，以确定当前 PowerShell 的 $PROFILE。')
     root = Path.home()
     profile = args.profile or root / '.bashrc'
+    if args.migrate_desktop_shortcuts:
+        profile = profile.resolve()
+        original, encoding = read_profile(profile, args.shell)
+        changed = migrate_desktop_shortcuts(original, args.shell)
+        if changed != original:
+            validate_profile(changed, args.shell)
+            if args.dry_run:
+                print('Migrate:', profile)
+            else:
+                commit([(profile, changed, encoding)])
+        return
     plan = prepare(root, args.shell, profile, codex_url=args.codex_base_url,
                    claude_url=args.claude_base_url, model=args.codex_model,
                    non_interactive=args.non_interactive)

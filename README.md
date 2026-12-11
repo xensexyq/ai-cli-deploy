@@ -4,53 +4,54 @@
 
 # ai-cli-deploy
 
-**Linux / Windows 的 Codex 与 Claude Code 命令行部署工具**
+**在 Linux、WSL 和 Windows 部署 Codex 与 Claude Code CLI，并可为 Codex 桌面端配置 provider 切换。**
 
-[特性](#特性) · [安装](#安装) · [快速开始](#快速开始) · [恢复](#备份与恢复) · [测试](#测试)
+简体中文 · [English](README-en.md)
+
+[安装](#3-安装) · [快速开始](#4-快速开始) · [旧快捷命令迁移](#旧快捷命令迁移) · [备份与恢复](#备份与恢复)
 
 </div>
 
-## 特性
+<a id="特性"></a>
 
-Codex 默认模型为 `gpt-6.1-sol`，推理强度为 `high`，适用于订阅和 DuckCoding 启动。部署会合并本机 `~/.codex/config.toml` 的这两个字段。
+## 1. 特性
 
-一条命令在新电脑（Linux / Windows）上装好 **Codex** 与 **Claude Code**，并配置好下列快捷命令：
+- 一键部署 Codex CLI 和 Claude Code，可按命令选择 ChatGPT 订阅或 DuckCoding。
+- 可单独安装 Codex 桌面端切换工具。切换后，新任务使用选定的 provider，两种 provider 共用同一个本地 `CODEX_HOME`（默认 `~/.codex`），保留项目、本地任务历史、worktree 和记忆。
+- Codex 用户可单独安装 [`codex-provider-switch` Skill](provider-switch/SKILL.md)，也可在安装 Skill 时一并配置桌面快捷命令。
 
-| 命令 | 作用 |
-| --- | --- |
-| `codex` | Codex，使用 **ChatGPT 订阅**（浏览器登录） |
-| `codexgpt` | 同上，ChatGPT 订阅 |
-| `codexduck` | Codex，使用 **DuckCoding API**（模型由 `DUCKCODING_CODEX_MODEL` 决定，默认 `gpt-6.1-sol`） |
-| `claude` | Claude Code，使用 DuckCoding 的 Claude 接口 |
-| `ai-status` | 只检查本地配置：key 是否已填写、模型、接口地址（不联网、不显示密钥） |
+<a id="工作原理"></a>
 
-切换方式就是**换一个命令启动**：想用订阅就 `codex` / `codexgpt`，想用 DuckCoding 就 `codexduck`，互不影响，也不需要改任何配置文件。两种方式共用同一个 Codex 目录（`~/.codex`），会话历史、技能、项目信任设置都是共享的。
+## 2. 命令与配置
 
-## 工作原理
+| 命令 | 作用 | 安装来源 |
+| --- | --- | --- |
+| `codex` / `codexgpt` | 用 ChatGPT 订阅启动 Codex CLI | CLI 部署 |
+| `codexduck` | 用 DuckCoding API 启动 Codex CLI | CLI 部署 |
+| `claude` | 用 DuckCoding 的 Claude 接口启动 Claude Code | CLI 部署 |
+| `ai-status` | 本地检查密钥是否已配置、Codex 模型与 Claude 接口地址，隐藏密钥值 | CLI 部署 |
+| `codexdesktopgpt` / `codexdesktopduck` | 切换 Codex 桌面端默认 provider，重新启动应用 | 可选桌面切换 |
+| `codexgptcli` / `codexduckcli` | 更新默认 provider，再启动原生 Codex CLI | 可选桌面切换（Linux） |
+| `codexduckkey` | 保存桌面端 DuckCoding 密钥 | 可选桌面切换（Windows） |
 
-- `codex` / `codexgpt`：在子进程中清除 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`CODEX_API_KEY`，并以 `-c model_provider="openai" -c forced_login_method="chatgpt"` 启动，确保走订阅登录。
-- `codexduck`：同样清除上述变量，通过 `-c` 完整指定 `duckcoding` provider（地址、`wire_api = "responses"`、`env_key = "DUCKCODING_API_KEY"`、`requires_openai_auth = false`）并带上 `--model`，不依赖 `~/.codex/config.toml` 中的任何配置。
-- `claude`：启动配置中导出 `ANTHROPIC_AUTH_TOKEN` 与 `ANTHROPIC_BASE_URL`，并清除冲突的 `ANTHROPIC_API_KEY`，`claude` 直接调用原程序。
-- 只修改当前 shell 函数所启动的子进程环境，不影响当前终端；IDE 插件和桌面应用不经过这些函数。
+CLI 的 `codexgpt` 和 `codexduck` 通过启动参数选择 provider，并在子进程清除 `OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `CODEX_API_KEY`。`codexgpt` 强制 ChatGPT 登录，`codexduck` 使用 Responses API 和 `DUCKCODING_API_KEY`。CLI 默认模型为 `gpt-6.1-sol`，推理强度为 `high`。部署会将这两个字段合并到当前 `CODEX_HOME` 下的配置，未设置时使用 `~/.codex`。
 
-## 安装
+桌面切换工具将选定的 provider 和共享记忆设置合并到同一份 `config.toml`。`codexgptcli` 和 `codexduckcli` 使用相同的合并流程，直接启动原生 CLI，桌面应用继续运行。
 
-支持 Linux / WSL Bash，以及原生 Windows PowerShell；Windows 安装后使用 PowerShell 7。安装器可能下载软件、修改当前用户的 Shell 配置并保存认证信息，应先阅读[备份与恢复](#备份与恢复)。
+<a id="安装"></a>
 
-想先检查源码，可克隆后使用[本地安装入口](#已克隆仓库时)：
+## 3. 安装
+
+CLI 部署支持 Linux / WSL 的 Bash 和原生 Windows 的 PowerShell。准备自己的 ChatGPT 登录和 DuckCoding API 权限，安装前可查看配置文件与[备份位置](#备份与恢复)。如需先检查源码，克隆仓库后使用[本地安装入口](#已克隆仓库时)。
 
 ```bash
 git clone https://github.com/xensexyq/ai-cli-deploy.git
 cd ai-cli-deploy
 ```
 
-一键安装方法见下方。账号登录、订阅与第三方 API 权限需要自行准备，不包含在仓库中。
+### Linux / WSL CLI
 
-## 快速开始
-
-### Linux / WSL
-
-用日常使用的普通用户运行，不要 sudo：
+用日常使用的普通用户执行。缺少 Node.js 22+ 时会通过 nvm 安装 Node.js LTS，缺少 Python 3 时会尝试用系统包管理器安装，部分系统会提示输入 sudo 密码。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/xensexyq/ai-cli-deploy/main/install.sh)
@@ -58,77 +59,106 @@ source ~/.bashrc
 ai-status
 ```
 
-缺少 Node.js 22+ 时自动通过 nvm 安装（无需 sudo）；缺少 Python 3 时尝试用系统包管理器安装（需要 sudo 密码）。
+### Windows CLI
 
-### Windows
-
-在开始菜单打开 PowerShell（自带的 Windows PowerShell 5.1 或 PowerShell 7 都可以），粘贴：
+在 Windows PowerShell 5.1 或 PowerShell 7 中启动远程安装。安装器通过 winget 补齐缺少的 PowerShell 7、Node.js LTS、Python 3 和 Git。安装后打开 PowerShell 7（`pwsh`），在该终端使用快捷命令。
 
 ```powershell
 irm https://raw.githubusercontent.com/xensexyq/ai-cli-deploy/main/install.ps1 | iex
 ```
 
-缺少的 PowerShell 7、Node.js LTS、Python 3、Git 会通过 winget 自动安装。完成后**打开 PowerShell 7（pwsh）** 使用上面的命令。快捷命令写在 PowerShell 7 的 `$PROFILE` 中，旧版 Windows PowerShell 5.1、CMD 中不可用。
-
 ### 部署时会做什么
 
-1. 用 npm 全局安装或更新 `@openai/codex` 与 `@anthropic-ai/claude-code`；
-2. 提示输入两枚 DuckCoding key（Codex 用一枚、Claude 用一枚，可以相同；输入不回显，留空保留旧值或稍后填写）；
-3. 把 key 和快捷命令写入 `~/.bashrc`（Linux）或 `$PROFILE`（Windows）中 `# >>> AI CLI >>>` 到 `# <<< AI CLI <<<` 的区块；
-4. 从 `~/.claude/settings.json` 中移除重复的认证字段（保留主题、权限、插件等其他设置）。
+1. 用 npm 全局安装或更新 `@openai/codex` 与 `@anthropic-ai/claude-code`。
+2. 提示输入 DuckCoding 的 Codex 与 Claude 密钥，输入不回显。两枚密钥可以相同，留空保留旧值或以后再填。
+3. 将密钥和快捷命令写入当前用户的 `~/.bashrc` 或 PowerShell 7 的 `$PROFILE`，由 `# >>> AI CLI >>>` 和 `# <<< AI CLI <<<` 标记。
+4. 清理 `~/.claude/settings.json` 中的重复认证字段，保留主题、权限、插件等其他设置。Claude Code 从 shell 环境读取 `ANTHROPIC_AUTH_TOKEN` 与 `ANTHROPIC_BASE_URL`，部署的 profile 会清除冲突的 `ANTHROPIC_API_KEY`。
 
-仓库本身不包含任何密钥，密钥只保存在本机的启动配置文件中。
+### 可选桌面切换工具
 
-### 首次使用
+桌面切换支持 Linux 和原生 Windows，需要已安装 Codex 桌面应用和 Python 3.11+。Linux 运行时使用系统的 `/usr/bin/python3`。在克隆的仓库目录先预览，再安装。安装会准备快捷命令和配置模板，应用在运行桌面切换命令时才会重启。
+
+在 Linux Bash 中执行下列命令。
+
+```bash
+python3 -B provider-switch/scripts/setup.py --dry-run
+python3 -B provider-switch/scripts/setup.py
+source ~/.bashrc
+```
+
+在 Windows PowerShell 7 中执行下列命令。
+
+```powershell
+py -3 -B provider-switch/scripts/setup.py --shell-rc "$PROFILE" --dry-run
+py -3 -B provider-switch/scripts/setup.py --shell-rc "$PROFILE"
+. $PROFILE
+```
+
+可通过 `--model`、`--reasoning-effort` 和 `--duck-base-url` 配置桌面切换后的默认模型、推理强度和 DuckCoding 接口。Linux 自动化程序可传 `--no-shell` 安装运行文件并保留现有 Bash 启动文件，由调用方接入命令。遇到不同版本的旧文件时，先检查安装器报告的路径，再按需用 `--replace` 备份并替换。
+
+### 可选 Codex Skill
+
+在仓库目录安装到 `$CODEX_HOME/skills/codex-provider-switch`。Windows 可将示例中的 `python3` 替换为 `py -3`。
+
+```bash
+python3 -B provider-switch/install.py --dry-run
+python3 -B provider-switch/install.py
+```
+
+启动新的 Codex 任务后可以调用 `$codex-provider-switch`。安装 Skill 时可附加 `--with-provider-switch` 一并配置桌面切换工具。Windows 若需写入当前 PowerShell profile，可同时指定 `--provider-shell-rc "$PROFILE"`。
+
+<a id="快速开始"></a>
+
+## 4. 快速开始
+
+### 终端 CLI
 
 ```text
-codex login        # ChatGPT 订阅：按提示在浏览器登录（无浏览器可用 codex login --device-auth）
-codex              # 订阅版
-codexduck          # DuckCoding 版，无需 login
+codex login        # ChatGPT 订阅，按提示在浏览器登录
+codex              # 也可运行 codexgpt
+codexduck          # DuckCoding API
 claude             # Claude Code
 ```
 
-参数会原样传递，例如 `codexduck exec "检查当前修改"`、`claude -p "只回复 OK"`。
+无浏览器时可使用 `codex login --device-auth`。启动参数会传给原程序，例如 `codexduck exec "检查当前修改"`、`claude -p "只回复 OK"`。
 
-## 项目结构
+### Codex 桌面端
+
+首次使用 DuckCoding 前，Linux 可从已配置 `DUCKCODING_API_KEY` 的 Bash 启动切换，工具会在需要时将密钥保存到 `$CODEX_HOME/.env`（权限 `0600`），供桌面进程读取。Windows 在 PowerShell 中运行一次 `codexduckkey`，密钥以当前用户的 DPAPI 加密保存。配置模板和仓库内只使用环境变量名。
 
 ```text
-install.sh / install.ps1               远程安装入口
-setup-linux.sh / setup-windows.ps1     平台环境准备
-configure.py                          Shell 配置与认证迁移
-templates/                            快捷命令模板
-tests/                                隔离配置与命令路由测试
+codexdesktopduck --dry-run
+codexdesktopduck
+codexdesktopgpt
 ```
 
-## 文档
+最后两条分别切换到 DuckCoding 和 ChatGPT 订阅。完成正在运行的任务后再执行切换，应用重启后新建任务使用选定的 provider。恢复的旧任务仍使用创建时的 provider。
 
-[本地安装与参数](#已克隆仓库时) · [修改配置](#修改-key-或模型) · [备份恢复](#备份与恢复) · [常见问题](#常见问题)
+<a id="已克隆仓库时"></a>
 
-本项目管理 CLI 启动方式，不等同于桌面端 provider 切换；现有规则和限制见[工作原理](#工作原理)。
+## 5. 本地部署与维护
 
-## 已克隆仓库时
+### 已克隆仓库时
 
 ```bash
-bash setup-linux.sh            # Linux
+bash setup-linux.sh
 ```
 
 ```powershell
-.\setup-windows.ps1            # Windows，在 PowerShell 7 中运行
+.\setup-windows.ps1
 ```
 
-执行策略阻止运行时，可在当前进程中先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`（只影响当前窗口）。
+在 PowerShell 7 中运行本地脚本。如果执行策略拦截脚本，可在当前窗口执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` 后重试。
 
-### 参数
-
-| Linux（bash） | Windows（PowerShell） | 作用 |
+| Linux Bash | Windows PowerShell | 作用 |
 | --- | --- | --- |
-| `--skip-install` | `-SkipInstall` | Codex / Claude 已安装，跳过 npm 安装 |
-| `--non-interactive` | `-NonInteractive` | 不提示输入 key，沿用已有值或当前环境变量 |
+| `--skip-install` | `-SkipInstall` | 跳过 npm 安装，复用已安装的 CLI |
+| `--non-interactive` | `-NonInteractive` | 沿用已有密钥或当前环境变量，跳过提示 |
 | `--codex-base-url URL` | `-CodexBaseUrl URL` | DuckCoding Codex 接口，默认 `https://api.duckcoding.ai/v1` |
 | `--claude-base-url URL` | `-ClaudeBaseUrl URL` | DuckCoding Claude 接口，默认 `https://api.duckcoding.ai` |
-| `--codex-model 名称` | `-CodexModel 名称` | `codexduck` 默认模型，默认 `gpt-6.1-sol` |
+| `--codex-model NAME` | `-CodexModel NAME` | `codexduck` 模型，默认 `gpt-6.1-sol` |
 
-远程一键安装同样支持这些参数：
+远程安装入口也接受这些参数。
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/xensexyq/ai-cli-deploy/main/install.sh) --skip-install
@@ -138,74 +168,75 @@ bash <(curl -fsSL https://raw.githubusercontent.com/xensexyq/ai-cli-deploy/main/
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xensexyq/ai-cli-deploy/main/install.ps1))) -SkipInstall
 ```
 
-重复部署会保留已有的 key、模型和接口地址；命令行显式给出的新值优先。脚本不接受明文 key 参数，避免密钥进入命令历史。
+重复部署会保留先前保存的 key、模型和接口地址，显式参数优先。请通过交互提示或本地 profile 配置密钥，避免明文密钥进入命令历史。将自定义配置放在受管理区块之外，重新部署会重建该区块。
 
-## 修改 key 或模型
+### 旧快捷命令迁移
 
-直接编辑启动配置中的 AI CLI 区块，然后重新加载：
+如果以前安装过独立的 provider 切换工具，常规 CLI 部署会备份并将已识别的旧桌面快捷命令迁移为 `codexdesktopgpt` / `codexdesktopduck`。`codexgpt` / `codexduck` 用于启动终端 CLI。自定义函数需要自行检查。
+
+如果只迁移现有 Bash profile 的旧桌面快捷命令，在仓库目录执行下列命令。
 
 ```bash
-# Linux：编辑 ~/.bashrc
-export DUCKCODING_API_KEY=你的 Codex key
-export ANTHROPIC_AUTH_TOKEN=你的 Claude key
-export ANTHROPIC_BASE_URL='https://api.duckcoding.ai'
-export DUCKCODING_CODEX_MODEL='gpt-6.1-sol'
+bash setup-linux.sh --migrate-desktop-shortcuts --dry-run
+bash setup-linux.sh --migrate-desktop-shortcuts
+source ~/.bashrc
 ```
 
-```powershell
-# Windows：notepad $PROFILE
-$env:DUCKCODING_API_KEY = '你的 Codex key'
-$env:ANTHROPIC_AUTH_TOKEN = '你的 Claude key'
-$env:ANTHROPIC_BASE_URL = 'https://api.duckcoding.ai'
-$env:DUCKCODING_CODEX_MODEL = 'gpt-6.1-sol'
-```
+<a id="修改-key-或模型"></a>
 
-Linux 执行 `source ~/.bashrc`，Windows 执行 `. $PROFILE`。临时换模型可用 `codexduck --model 模型名`。
+### 修改 key 或模型
 
-## 备份与恢复
+编辑 `~/.bashrc` 或 `$PROFILE` 中的 AI CLI 区块，相关变量为 `DUCKCODING_API_KEY`（Codex）、`ANTHROPIC_AUTH_TOKEN`（Claude Code）、`ANTHROPIC_BASE_URL`（Claude 接口）和 `DUCKCODING_CODEX_MODEL`（`codexduck` 模型）。Linux 执行 `source ~/.bashrc`，Windows 执行 `. $PROFILE` 让修改生效。单次换模型可用 `codexduck --model 模型名`。
 
-每次实际修改文件前，都会在原位置生成 `文件名.bak.时间戳` 备份（Linux 权限 `600`）。备份可能含有旧密钥，不要上传或共享。写入中途失败会自动回滚。
+<a id="备份与恢复"></a>
 
-恢复：把需要的 `.bak.时间戳` 文件复制回原路径，然后重开终端。也可以直接删除整个 `# >>> AI CLI >>>` 到 `# <<< AI CLI <<<` 区块。旧版脚本的 `~/.codex/duckcoding-env.sh` 中的密钥会被迁移，原文件替换为无密钥的说明。
+### 备份与恢复
 
-## 常见问题
+- CLI 部署在覆盖已有文件前生成同目录的 `文件名.bak.时间戳`（Linux 权限 `0600`），写入失败时回滚已写入的配置。当前 `CODEX_HOME` 中旧版 `duckcoding-env.sh` 的密钥会迁入 AI CLI 区块，原路径保留一份无密钥的说明。
+- 桌面切换工具的安装备份位于 `$CODEX_HOME/provider-switch-backups/`。替换已有 Skill 的备份位于 `$CODEX_HOME/skill-backups/`。
+- 恢复时，将相应备份复制回原路径，重新启动终端。若只需移除终端快捷命令，可删除 `# >>> AI CLI >>>` 到 `# <<< AI CLI <<<` 整个区块。备份可能含旧密钥，请保留在本机。
+
+<a id="常见问题"></a>
+
+### 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
-| `codexgpt` / `codexduck` 不存在 | Linux：`source ~/.bashrc`；Windows：确认在 PowerShell 7 中，执行 `. $PROFILE` |
-| 找不到 codex / claude | 重开终端；检查 npm 全局目录是否在 PATH |
-| 订阅提示登录 | 执行 `codex login`，确认账号有 Codex 权限 |
-| DuckCoding 401/403 | 检查 key、余额/权限和接口地址 |
-| 模型不存在 | 改 `DUCKCODING_CODEX_MODEL`，或 `codexduck --model 模型名` |
-| Claude 仍走旧路由 | 检查项目内 `.claude/settings.json`、`.claude/settings.local.json` |
-| PowerShell profile 没加载 | 确认不是 `-NoProfile` 启动；VS Code 的 PowerShell 主机使用单独的 `$PROFILE`，需在其中再运行一次部署 |
-| 重复部署后自定义内容丢失 | AI CLI 区块会被重建，自定义内容请放在区块之外 |
+| 找不到快捷命令 | Bash 执行 `source ~/.bashrc`，Windows 在 PowerShell 7 执行 `. $PROFILE` |
+| 找不到 `codex` 或 `claude` 程序 | 重开终端并确认 npm 全局目录在 `PATH` |
+| 订阅提示登录 | 执行 `codex login` 并确认账号有 Codex 权限 |
+| DuckCoding 返回 `401` / `403` | 检查密钥、余额、权限和接口地址 |
+| 模型不可用 | 检查 `DUCKCODING_CODEX_MODEL`，或用 `codexduck --model 模型名` 临时指定 |
+| Claude Code 仍使用旧路由 | 检查项目内的 `.claude/settings.json` 与 `.claude/settings.local.json` |
+| PowerShell profile 没加载 | 确认启动时未使用 `-NoProfile`。VS Code 的 PowerShell 主机可能使用单独的 `$PROFILE`，可在其中再执行部署 |
 
-## 测试
+<a id="项目结构"></a>
+<a id="文档"></a>
 
-```bash
-python3 -m unittest discover -s tests -v
+## 6. 项目结构与验证
+
+```text
+install.sh / install.ps1              远程 CLI 安装入口
+setup-linux.sh / setup-windows.ps1    本地 CLI 配置入口
+configure.py / templates/             CLI 配置、认证迁移及命令模板
+provider-switch/                      桌面切换工具与 Codex Skill
+└── scripts/setup.py                   本地桌面切换工具安装入口
+tests/                                 隔离测试
 ```
 
-测试使用临时目录和假密钥，覆盖配置迁移、特殊字符、重复部署、命令路由与参数传递、认证文件保留、非法配置拒绝、失败回滚；已安装 Codex 时会用真实 CLI 的 `features list` 校验 `codexduck` / `codexgpt` 生成的配置（不请求模型服务）。PATH 中有 `pwsh`（或设置 `AI_CLI_TEST_PWSH`）时还会测试 PowerShell 版函数。
+<a id="测试"></a>
 
-已在 Linux + PowerShell 7.6 下全部通过。Windows 原生安装、浏览器登录和 DuckCoding 真实请求需要在目标机器上验收。
+```bash
+python3 -B -m unittest discover -s tests -v
+```
 
-## 致谢与许可
+测试使用临时目录和假密钥。安装了真实 Codex CLI 时，使用 `features list` 检查生成的命令配置；系统有 `pwsh`（或已设置 `AI_CLI_TEST_PWSH`）时也会测试 PowerShell 函数。Windows 原生桌面、账号登录和真实 API 请求可在目标系统验证。
 
+<a id="致谢与许可"></a>
 <a id="参考"></a>
 
-### 致谢与参考项目
+## 7. 致谢与许可
 
-- Codex 与 Claude Code 是本项目部署和配置的外部工具，本仓库提供安装脚本与启动配置，不是这两个工具的实现或官方发行版。
+Codex 和 Claude Code 由各自的项目发布，本仓库提供部署脚本、启动配置和 Codex provider 切换工具。接口参考见 [Codex 认证](https://learn.chatgpt.com/docs/auth)、[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference)、[Claude Code 安装](https://code.claude.com/docs/en/setup)和 [Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)。
 
-以下官方文档用于认证、配置及环境变量的接口对照：
-
-- [Codex 认证](https://learn.chatgpt.com/docs/auth)
-- [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)
-- [Claude Code 安装](https://code.claude.com/docs/en/setup)
-- [Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)
-
-### 许可
-
-[MIT License](LICENSE)
+本仓库采用 [MIT License](LICENSE)。

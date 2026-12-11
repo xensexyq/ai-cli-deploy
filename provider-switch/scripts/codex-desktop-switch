@@ -1,0 +1,147 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+    echo "Usage: codex-desktop-switch {duck|openai} [--dry-run]" >&2
+}
+
+MODE="${1:-}"
+DRY_RUN="${2:-}"
+case "$MODE" in
+duck)
+    LABEL="DuckCoding"
+    ;;
+openai)
+    LABEL="OpenAI Codex Subscription"
+    ;;
+*)
+    usage
+    exit 2
+    ;;
+esac
+
+if [[ -n "$DRY_RUN" && "$DRY_RUN" != "--dry-run" ]]; then
+    usage
+    exit 2
+fi
+
+CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+SCRIPT_DIR="$(cd -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+SWITCHER="$SCRIPT_DIR/codex-switch"
+APP_LAUNCHER="${CODEX_DESKTOP_LAUNCHER:-/usr/bin/chatgpt}"
+MAIN_PATTERN="${CODEX_DESKTOP_MAIN_PATTERN:-^/usr/lib/chatgpt/ChatGPT$}"
+SERVER_PATTERN="${CODEX_DESKTOP_SERVER_PATTERN:-^/usr/lib/chatgpt/resources/codex .*app-server}"
+WAIT_SECONDS="${CODEX_DESKTOP_SWITCH_WAIT:-20}"
+
+for executable in "$SWITCHER" "$APP_LAUNCHER" /usr/bin/pgrep /usr/bin/flock /usr/bin/setsid; do
+    if [[ ! -x "$executable" ]]; then
+        echo "Required executable is unavailable: $executable" >&2
+        exit 1
+    fi
+done
+
+if [[ ! "$WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "CODEX_DESKTOP_SWITCH_WAIT must be a positive integer." >&2
+    exit 2
+fi
+
+desktop_pids() {
+    /usr/bin/pgrep -u "$UID" -f "$MAIN_PATTERN" || true
+}
+
+server_pids() {
+    /usr/bin/pgrep -u "$UID" -f "$SERVER_PATTERN" || true
+}
+
+mapfile -t MAIN_PIDS < <(desktop_pids)
+mapfile -t SERVER_PIDS < <(server_pids)
+
+if [[ "$DRY_RUN" == "--dry-run" ]]; then
+    echo "Dry run: switch desktop provider to $LABEL"
+    echo "Shared state: $CODEX_HOME"
+    echo "Desktop PIDs: ${MAIN_PIDS[*]:-none}"
+    echo "App-server PIDs: ${SERVER_PIDS[*]:-none}"
+    echo "Would incrementally apply: $SWITCHER $MODE"
+    echo "Would relaunch: $APP_LAUNCHER"
+    exit 0
+fi
+
+/usr/bin/mkdir -p "$CODEX_HOME"
+/usr/bin/chmod 700 "$CODEX_HOME" 2>/dev/null || true
+exec 9>"$CODEX_HOME/desktop-switch.lock"
+if ! /usr/bin/flock -n 9; then
+    echo "Another Codex desktop switch is already running." >&2
+    exit 1
+fi
+
+# Validate credentials before closing the desktop app. For DuckCoding this also
+# persists a shell-provided key to ~/.codex/.env so GUI launches can read it.
+"$SWITCHER" "$MODE" --check
+
+if ((${#MAIN_PIDS[@]})); then
+    echo "Closing the ChatGPT desktop app cleanly..."
+    for pid in "${MAIN_PIDS[@]}"; do
+        kill -TERM "$pid"
+    done
+
+    DEADLINE=$((SECONDS + WAIT_SECONDS))
+    while [[ -n "$(desktop_pids)" || -n "$(server_pids)" ]]; do
+        if ((SECONDS >= DEADLINE)); then
+            echo "The desktop app did not exit within ${WAIT_SECONDS}s; provider was not changed." >&2
+            echo "Finish active tasks, close ChatGPT manually, and run the command again." >&2
+            exit 1
+        fi
+        /usr/bin/sleep 0.25
+    done
+elif ((${#SERVER_PIDS[@]})); then
+    echo "A ChatGPT Codex app-server is still running without the desktop app." >&2
+    echo "Provider was not changed. Close that process normally and retry." >&2
+    exit 1
+fi
+
+"$SWITCHER" "$MODE"
+
+echo "Starting the ChatGPT desktop app..."
+/usr/bin/setsid -f "$APP_LAUNCHER" 9>&- >/dev/null 2>&1
+
+DEADLINE=$((SECONDS + WAIT_SECONDS))
+while [[ -z "$(desktop_pids)" || -z "$(server_pids)" ]]; do
+    if ((SECONDS >= DEADLINE)); then
+        echo "Provider was configured for $LABEL, but the desktop runtime did not start within ${WAIT_SECONDS}s." >&2
+        echo "Start it manually with: $APP_LAUNCHER" >&2
+        exit 1
+    fi
+    /usr/bin/sleep 0.25
+done
+
+if [[ "$MODE" == "duck" ]]; then
+    ENV_KEY="$(/usr/bin/python3 - "$CODEX_HOME/duckcoding.provider.toml" <<'PY'
+from pathlib import Path
+import sys
+import tomllib
+
+data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(data["model_providers"]["duckcoding"]["env_key"])
+PY
+)"
+    FOUND_KEY=false
+    while IFS= read -r pid; do
+        [[ -r "/proc/$pid/environ" ]] || continue
+        while IFS= read -r -d '' entry; do
+            if [[ "$entry" == "$ENV_KEY="?* ]]; then
+                FOUND_KEY=true
+                break 2
+            fi
+        done < "/proc/$pid/environ"
+    done < <(server_pids)
+    if [[ "$FOUND_KEY" != true ]]; then
+        echo "DuckCoding is configured, but the desktop app-server did not load $ENV_KEY." >&2
+        echo "Close the app, verify $CODEX_HOME/.env, and run codexdesktopduck again." >&2
+        exit 1
+    fi
+    echo "Verified: the desktop app-server loaded $ENV_KEY (value hidden)."
+fi
+
+echo "Configured for new desktop tasks: $LABEL"
+echo "New task required: restored tasks keep their original provider."
+echo "Projects, local task history, and memories still use: $CODEX_HOME"

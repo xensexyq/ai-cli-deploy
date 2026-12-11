@@ -1,0 +1,94 @@
+#!/bin/bash
+set -euo pipefail
+
+CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+CONFIG="$CODEX_HOME/config.toml"
+SHARED="$CODEX_HOME/shared.config.toml"
+DOTENV="$CODEX_HOME/.env"
+SCRIPT_DIR="$(cd -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+MERGER="$SCRIPT_DIR/codex_config_merge.py"
+ENV_HELPER="$SCRIPT_DIR/codex_env.py"
+
+ACTION="${2:-apply}"
+if [[ "$ACTION" != "apply" && "$ACTION" != "--check" ]]; then
+    echo "Usage: codex-switch {duck|openai} [--check]" >&2
+    exit 2
+fi
+
+case "${1:-}" in
+duck)
+    PROVIDER="$CODEX_HOME/duckcoding.provider.toml"
+    LABEL="DuckCoding"
+    ;;
+openai)
+    PROVIDER="$CODEX_HOME/openai.provider.toml"
+    LABEL="OpenAI Codex Subscription"
+    ;;
+*)
+    echo "Usage: codex-switch {duck|openai} [--check]" >&2
+    exit 2
+    ;;
+esac
+
+for required_file in "$PROVIDER" "$SHARED" "$MERGER" "$ENV_HELPER"; do
+    if [[ ! -f "$required_file" ]]; then
+        echo "Missing required file: $required_file" >&2
+        exit 1
+    fi
+done
+
+if [[ "$LABEL" == "DuckCoding" ]]; then
+    ENV_KEY="$(/usr/bin/python3 - "$PROVIDER" <<'PY'
+from pathlib import Path
+import sys
+import tomllib
+
+data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+key = data["model_providers"]["duckcoding"]["env_key"]
+if not isinstance(key, str) or not key:
+    raise SystemExit("DuckCoding provider env_key is missing")
+print(key)
+PY
+)"
+    /usr/bin/python3 "$ENV_HELPER" "$DOTENV" "$ENV_KEY"
+fi
+
+if [[ "$ACTION" == "--check" ]]; then
+    echo "Preflight OK: $LABEL can be selected for a new task."
+    exit 0
+fi
+
+# Older local switchers sometimes made config.toml immutable. Restore normal
+# editability before taking the merge lock, while leaving all unrelated keys intact.
+if [[ -e "$CONFIG" ]]; then
+    if [[ -x /usr/bin/lsattr ]]; then
+        ATTRS="$(/usr/bin/lsattr -d "$CONFIG" 2>/dev/null | /usr/bin/awk '{print $1}' || true)"
+        if [[ "$ATTRS" == *i* ]]; then
+            echo "Unlocking legacy immutable config..."
+            /usr/bin/sudo /usr/bin/chattr -i "$CONFIG"
+        fi
+    fi
+    /usr/bin/chmod u+w "$CONFIG"
+fi
+
+/usr/bin/python3 "$MERGER" "$CONFIG" "$PROVIDER" "$SHARED"
+
+EXPECTED_PROVIDER="openai"
+[[ "$LABEL" == "DuckCoding" ]] && EXPECTED_PROVIDER="duckcoding"
+/usr/bin/python3 - "$CONFIG" "$EXPECTED_PROVIDER" <<'PY'
+from pathlib import Path
+import sys
+import tomllib
+
+data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if data.get("model_provider") != sys.argv[2]:
+    raise SystemExit(
+        f"Provider verification failed: expected {sys.argv[2]!r}, "
+        f"found {data.get('model_provider')!r}"
+    )
+PY
+
+echo "Configured default provider for new tasks: $LABEL"
+echo "Shared local memories remain enabled."
+echo "Existing tasks keep the provider recorded when they were created."
+echo "Restart the desktop client and create a new task to use this provider."

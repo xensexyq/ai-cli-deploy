@@ -34,6 +34,7 @@ class DeploymentTests(unittest.TestCase):
         self.auth.write_text('{"test":"unchanged"}')
         self.env_patch = patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'DUCKCODING_API_KEY': '', 'ANTHROPIC_AUTH_TOKEN': ''})
         self.env_patch.start()
+        os.environ.pop('CODEX_HOME', None)
         self.addCleanup(self.env_patch.stop)
 
     def configure(self, shell='bash', **kwargs):
@@ -106,6 +107,61 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(text, deploy.read_text(profile))
         self.assertNotIn('@@EXPORTS@@', text)
 
+    def test_legacy_desktop_profile_is_migrated_without_redeploying_cli(self):
+        original = (
+            '# codex-provider-switch:start\n'
+            'codexduck() { \'/bin with space/codex-desktop-switch\' duck "$@"; }\n'
+            'codexgpt() { /my/bin/codex-desktop-switch openai "$@"; }\n'
+            'codexduckcli() { /my/bin/codex-switch duck && command codex "$@"; }\n'
+            '# codex-provider-switch:end\n'
+            'export KEEP_ME=yes\n'
+            '# >>> AI CLI >>>\ncodexgpt() { :; }\n# <<< AI CLI <<<\n'
+        )
+        self.rc.write_text(original)
+        command = ['bash', str(PACKAGE / 'setup-linux.sh'), '--profile', str(self.rc),
+                   '--migrate-desktop-shortcuts']
+        preview = subprocess.run(command + ['--dry-run'], text=True, capture_output=True, check=True)
+        self.assertIn('Migrate:', preview.stdout)
+        self.assertEqual(self.rc.read_text(), original)
+        self.assertFalse(list(self.root.glob('.bashrc.bak.*')))
+        subprocess.run(command, text=True, capture_output=True, check=True)
+        expected = original.replace('codexduck() {', 'codexdesktopduck() {', 1)
+        expected = expected.replace('codexgpt() {', 'codexdesktopgpt() {', 1)
+        self.assertEqual(self.rc.read_text(), expected)
+        subprocess.run(command, text=True, capture_output=True, check=True)
+        backup, = self.root.glob('.bashrc.bak.*')
+        self.assertEqual(backup.read_text(), original)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.root / '.codex/config.toml').exists())
+
+    def test_cli_setup_migrates_a_windows_provider_block_and_preserves_encoding(self):
+        profile = self.root / 'PowerShell/Microsoft.PowerShell_profile.ps1'
+        profile.parent.mkdir()
+        profile.write_text(
+            '# codex-provider-switch:windows:start\n'
+            "function codexduck { & (Join-Path $codexProviderSwitchBin 'codexduck.cmd') @args }\n"
+            '# codex-provider-switch:windows:end\n'
+            'function Personal { Write-Output "保留" }\n',
+            encoding='utf-16',
+        )
+        self.configure(shell='powershell')
+        updated = profile.read_text(encoding='utf-16')
+        self.assertIn('function codexdesktopduck { & (Join-Path', updated)
+        self.assertIn('function codexduck {', updated)
+        self.assertIn('function Personal { Write-Output "保留" }', updated)
+
+    def test_legacy_migration_preserves_a_custom_command(self):
+        original = (
+            '# codex-provider-switch:start\n'
+            'codexduck() { /my/bin/codex-desktop-switch duck "$@"; }\n'
+            "alias codexdesktopduck='echo custom'\n"
+            '# codex-provider-switch:end\n'
+        )
+        self.rc.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'codexdesktopduck'):
+            self.configure()
+        self.assertEqual(self.rc.read_text(), original)
+
     @unittest.skipUnless(os.environ.get('AI_CLI_TEST_PWSH') or shutil.which('pwsh'), 'PowerShell runtime not available')
     def test_powershell_runtime(self):
         runtime = os.environ.get('AI_CLI_TEST_PWSH') or shutil.which('pwsh')
@@ -175,6 +231,30 @@ class DeploymentTests(unittest.TestCase):
         ps = self.configure(shell='powershell', codex_url='https://example.org/v1', model='custom-model')
         self.configure(shell='powershell')
         self.assertIn('model_providers.duckcoding.base_url=https://example.org/v1', deploy.read_text(ps))
+
+    def test_custom_codex_home_owns_its_config_and_legacy_credentials(self):
+        alternate = self.root / 'selected Codex config'
+        alternate.mkdir()
+        default_config = self.root / '.codex/config.toml'
+        default_config.write_text('model = "personal-model"\n')
+        settings = alternate / 'config.toml'
+        settings.write_text('# [Personal defaults]\nmodel = "custom"\n'
+                            'model_reasoning_effort = "low"\n\n[features]\nmemories = true\n')
+        legacy = alternate / 'duckcoding-env.sh'
+        legacy.write_text("export DUCKCODING_API_KEY='alternate-test-key'\n")
+        with patch.dict(os.environ, {'CODEX_HOME': str(alternate)}):
+            self.configure()
+        self.assertIn('alternate-test-key', self.rc.read_text())
+        self.assertNotIn('old-codex', self.rc.read_text())
+        self.assertNotIn('alternate-test-key', legacy.read_text())
+        self.assertIn('old-codex', self.legacy.read_text())
+        self.assertEqual(default_config.read_text(), 'model = "personal-model"\n')
+        import tomllib
+        updated = tomllib.loads(settings.read_text())
+        self.assertEqual(updated['model'], 'gpt-6.1-sol')
+        self.assertEqual(updated['model_reasoning_effort'], 'high')
+        self.assertTrue(updated['features']['memories'])
+        self.assertIn('# [Personal defaults]', settings.read_text())
 
     def test_rollback(self):
         original = self.rc.read_bytes()
