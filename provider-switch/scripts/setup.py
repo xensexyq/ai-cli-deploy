@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import argparse
 import hashlib
 import json
@@ -335,7 +337,7 @@ def duck_env_key(data: dict, path: Path) -> str:
     return env_key
 
 
-def install_linux_preserving_settings(args: argparse.Namespace) -> None:
+def install_linux_preserving_settings(args: argparse.Namespace) -> bool | None:
     codex_home = args.codex_home.expanduser().absolute()
     bin_dir = args.bin_dir.expanduser().absolute()
     config_path = codex_home / "config.toml"
@@ -385,9 +387,10 @@ def install_linux_preserving_settings(args: argparse.Namespace) -> None:
         print(f"Install or update: {target}")
         if not args.dry_run:
             atomic_write(target, content, mode, create_only=True)
+    return bool(pending)
 
 
-def install_linux(args: argparse.Namespace) -> None:
+def install_linux(args: argparse.Namespace) -> bool | None:
     codex_home = args.codex_home.expanduser().absolute()
     bin_dir = args.bin_dir.expanduser().absolute()
     shell_rc = None if args.no_shell else args.shell_rc.expanduser().absolute()
@@ -400,7 +403,7 @@ def install_linux(args: argparse.Namespace) -> None:
     if config_path.is_symlink():
         raise ValueError(f"Refusing to replace symlinked config: {config_path}")
     original_config = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    codex_config_merge.merge_text(
+    merged_config = codex_config_merge.merge_text(
         original_config,
         [("shared.config.toml", overlays["shared.config.toml"].decode())],
     )
@@ -454,7 +457,7 @@ def install_linux(args: argparse.Namespace) -> None:
         print(f"Install or update: {target}")
     print(f"Merge shared memory settings into: {config_path}")
     if args.dry_run:
-        return
+        return bool(changed or merged_config != original_config)
 
     backup_root = codex_home / "provider-switch-backups" / uuid.uuid4().hex
     backed_up = False
@@ -480,7 +483,7 @@ def install_linux(args: argparse.Namespace) -> None:
     )
 
 
-def install_windows(args: argparse.Namespace) -> None:
+def install_windows(args: argparse.Namespace) -> bool | None:
     codex_home = args.codex_home.expanduser().absolute()
     bin_dir = args.bin_dir.expanduser().absolute()
     shell_rc = None if args.no_shell else args.shell_rc.expanduser().absolute()
@@ -494,7 +497,7 @@ def install_windows(args: argparse.Namespace) -> None:
     if config_path.is_symlink():
         raise ValueError(f"Refusing to replace symlinked config: {config_path}")
     original_config = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    codex_config_merge.merge_text(
+    merged_config = codex_config_merge.merge_text(
         original_config,
         [("shared.config.toml", overlays["shared.config.toml"].decode())],
     )
@@ -546,7 +549,7 @@ def install_windows(args: argparse.Namespace) -> None:
         print(f"Install or update: {target}")
     print(f"Merge shared memory settings into: {config_path}")
     if args.dry_run:
-        return
+        return bool(changed or merged_config != original_config)
 
     backup_root = codex_home / "provider-switch-backups" / uuid.uuid4().hex
     backed_up = False
@@ -596,6 +599,9 @@ def parse_args() -> argparse.Namespace:
         help="With Linux --no-shell, validate existing settings and install only missing files",
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--doctor", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--install", action="store_true")
     args = parser.parse_args()
     if args.platform == "auto":
         args.platform = "windows" if os.name == "nt" else "linux"
@@ -625,13 +631,24 @@ def main() -> int:
     if not ENV_KEY_RE.fullmatch(args.duck_env_key):
         print("Error: --duck-env-key must be a valid environment variable name", file=sys.stderr)
         return 2
+    install = install_windows if args.platform == "windows" else (
+        install_linux_preserving_settings if args.preserve_settings else install_linux)
+    if args.doctor or (args.dry_run and args.json):
+        args.dry_run = True
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                pending = install(args)
+            status = "missing" if pending else "ready"
+            detail = "provider runtime " + status
+        except (OSError, ValueError) as exc:
+            status, detail = "conflict", str(exc)
+        print(json.dumps(dict(component="codex-desktop", status=status, detail=detail)) if args.json else detail)
+        return 3 if status == "conflict" else int(args.doctor and status != "ready")
+    if args.json:
+        print("--json requires --doctor or --dry-run", file=sys.stderr)
+        return 2
     try:
-        if args.platform == "windows":
-            install_windows(args)
-        elif args.preserve_settings:
-            install_linux_preserving_settings(args)
-        else:
-            install_linux(args)
+        install(args)
     except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

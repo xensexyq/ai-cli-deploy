@@ -264,6 +264,27 @@ def install():
         subprocess.run([npm, 'install', '-g', package, '--include=optional'], check=True)
 
 
+def inspect_cli(profile, args):
+    try:
+        old, _ = read_profile(profile, args.shell)
+        migrated = migrate_desktop_shortcuts(old, args.shell)
+        validate_profile(migrated, args.shell)
+        if old.count(START) != old.count(END) or old.count(START) != len(BLOCK.findall(old)) or old.count(START) > 1:
+            raise ValueError('unbalanced blocks in shell profile')
+        missing = [name for name in ('codex', 'claude') if not shutil.which(name)]
+        if missing or START not in old:
+            status, detail = 'missing', 'configure AI CLI'
+        elif migrated != old:
+            status, detail = 'migration', 'migrate desktop shortcuts'
+        else:
+            status, detail = 'ready', 'AI CLI ready'
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        status, detail, missing = 'conflict', str(exc), []
+    print(json.dumps(dict(component='ai-cli-deploy', status=status, detail=detail,
+                          missing=missing)) if args.json else detail)
+    return 3 if status == 'conflict' else int(args.doctor and status != 'ready')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Codex 双 provider 和 DuckCoding Claude 一键配置')
     parser.add_argument('--shell', choices=['bash', 'powershell'], required=True)
@@ -277,9 +298,12 @@ def main():
     parser.add_argument('--codex-model')
     parser.add_argument('--migrate-desktop-shortcuts', action='store_true')
     parser.add_argument('--dry-run', action='store_true', help='preview --migrate-desktop-shortcuts')
+    parser.add_argument('--doctor', action='store_true')
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--install', action='store_true')
     args = parser.parse_args()
-    if args.dry_run and not args.migrate_desktop_shortcuts:
-        parser.error('--dry-run requires --migrate-desktop-shortcuts')
+    if args.json and not (args.doctor or args.dry_run):
+        parser.error('--json requires --doctor or --dry-run')
     if args.preserve_settings and (
         args.migrate_desktop_shortcuts or args.codex_base_url is not None
         or args.claude_base_url is not None or args.codex_model is not None
@@ -289,6 +313,8 @@ def main():
         parser.error('请通过 setup-windows.ps1 运行，以确定当前 PowerShell 的 $PROFILE。')
     root = Path.home()
     profile = args.profile or root / '.bashrc'
+    if args.doctor or (args.dry_run and (args.json or not args.migrate_desktop_shortcuts)):
+        sys.exit(inspect_cli(profile, args))
     if args.migrate_desktop_shortcuts:
         profile = profile.resolve()
         original, encoding = read_profile(profile, args.shell)

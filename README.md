@@ -240,3 +240,7 @@ python3 -B -m unittest discover -s tests -v
 Codex 和 Claude Code 由各自的项目发布，本仓库提供部署脚本、启动配置和 Codex provider 切换工具。接口参考见 [Codex 认证](https://learn.chatgpt.com/docs/auth)、[Codex 配置](https://learn.chatgpt.com/docs/config-file/config-reference)、[Claude Code 安装](https://code.claude.com/docs/en/setup)和 [Claude Code 环境变量](https://code.claude.com/docs/en/env-vars)。
 
 本仓库采用 [MIT License](LICENSE)。
+
+## 组件检查
+
+运行 `bash setup-linux.sh --doctor --json` 可只读检查组件。退出码 0 表示就绪，1 表示待部署，3 表示检测到冲突。用 `--dry-run` 预览，用 `--install` 执行安装。 桌面端安装器 `provider-switch/scripts/setup.py --platform linux --no-shell` 也支持同一检查接口。
