@@ -47,6 +47,19 @@ with (pathlib.Path.home() / 'calls').open('a') as out:
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
 
+    def test_managed_target_rejects_direct_writes(self):
+        self.invoke(*self.setup, '--install')
+        self.assertEqual(json.loads(self.invoke('ai-task', 'assist', '--list')), list(ai_task.ASSIST_TASKS))
+        lock = self.home / 'bootstrap.lock'
+        lock.touch()
+        (self.bin / '.ai-task.devenv').write_text(json.dumps(dict(lock=str(lock))))
+        self.env['DEVENV_LOCK_FD'] = '999'
+        before = self.runner.read_bytes()
+        self.invoke(*self.setup, '--doctor')
+        for option in (['--workflow'], ['--tools', 'ai-task']):
+            self.invoke(*self.setup[:-1], *option, '--install', code=1)
+        self.assertEqual(self.runner.read_bytes(), before)
+
     def test_read_only_and_repeat(self):
         before = set(self.home.rglob('*'))
         self.assertEqual(json.loads(self.invoke(*self.setup, '--dry-run', '--json'))['missing'], ['ai-task'])

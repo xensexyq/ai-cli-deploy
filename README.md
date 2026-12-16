@@ -223,15 +223,17 @@ PowerShell 7 可用 `Get-Content -Raw -Encoding utf8 approved.txt | ai-task logs
 
 #### 技能共用的受限辅助
 
-由当前 Codex 负责项目开发和验证。已获授权的独立简单问题直接用 `assist quick`（DeepSeek V4.1 Flash），需要边界用例或审查时选 `cases` 或 `review`（Kimi K3.1 Pro High），数学反例用 `algorithm`（DeepSeek V4 Pro High）。每个问题只选一个，已有答案时不再调用。带校验文件的辅助预览只检查 JSON、类型并绑定内容，确认发送时才完整复算。无效参数在调用客户端前被拒绝。
+简单问题优先在当前会话解决。仅在已授权且有独立价值时使用 `assist quick`。边界用例选 `cases`，审查选 `review`，数学反例选 `algorithm`。`ai-task assist --list` 离线列出可用路由。预览会完整验证本地参数，发送前重新核对，跨路由重复问题直接复用尝试记录。
+
+DevEnv 接管的命令由其 `bootstrap` 统一更新。直接安装会在写入前停止。并行开发请为每个写入任务使用独立 Git 工作区，在临时 HOME 内安装并运行测试，保留全局版本。
 
 使用 `~/.local/bin/ai-task assist`，任务目录由首位使用者创建并在交接时沿用。下例只做本地计算与预览，第二条任务命令需要同目录下的 `doubao`。
 
 ```bash
 SESSION=$(mktemp -d /tmp/ai-assist.XXXXXXXX)
 ai-task assist filter --contract examples/validation/filter.json --session "$SESSION"
-printf '%s' 'A synthetic queue receives A then B. Which item leaves first under FIFO?' |
-  ai-task assist quick --data synthetic --session "$SESSION"
+printf '%s' 'Which boundary cases distinguish eviction from rejection in a two-item queue?' |
+  ai-task assist cases --data synthetic --session "$SESSION"
 ```
 
 只有用户明确授权豆包和输入类别后，才可在相同预览命令上追加 `--send-doubao "$FINGERPRINT"`。摘要取自预览，绑定会话、题面、客户端、路由和校验参数。仅接受独立编写的公开或合成文本，最多 4096 字节。敏感特征检查无法判定商业机密。不得发送内部资料。默认不联网预览，禁用客户端切换。

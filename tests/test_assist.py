@@ -136,14 +136,13 @@ print(answer.read_text() if answer.exists() else 'untrusted draft')
         self.assertEqual(result, {'status': 'already_attempted', 'sent': False})
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
 
-    def test_preview_defers_math_but_bad_inputs_cannot_dispatch(self):
+    def test_invalid_inputs_fail_before_confirmation(self):
         contract = self.home / 'bad.json'
         contract.write_text('{"kind":"transform"}')
         opts = ['--contract', contract]
         self.call('kinematics', extra=opts, code=2)
-        preview = self.call('transform', extra=opts)
-        self.assertTrue(preview['validation_required'])
-        self.call('transform', extra=opts, send=preview['fingerprint'], code=2)
+        self.call('transform', extra=opts, code=2)
+        self.call('transform', extra=opts, send='invalid', code=2)
         self.assertFalse(self.calls.exists())
         self.assertFalse(list(self.session.iterdir()))
 

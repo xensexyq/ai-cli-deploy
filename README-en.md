@@ -207,15 +207,17 @@ In PowerShell 7 use `Get-Content -Raw -Encoding utf8 approved.txt | ai-task logs
 
 #### Restricted assistance for skills
 
-Codex owns development and verification. For authorized standalone questions use `assist quick` (DeepSeek V4.1 Flash), `cases` or `review` (Kimi K3.1 Pro High) for edge cases or review, and `algorithm` (DeepSeek V4 Pro High) for math. Choose one and reuse its result. Assistance previews check JSON and kind and bind the exact contract. Compute the reference at dispatch. Invalid inputs stop before any client call.
+Answer routine questions locally. Reserve `assist quick` for explicitly authorized questions where an independent answer helps. Use `cases`, `review` or `algorithm` for coverage, review or mathematical counterexamples. `ai-task assist --list` lists supported routes offline. Preview validates the full contract. Dispatch rechecks it. Duplicate questions reuse the same attempt across routes.
+
+For commands managed by DevEnv use its `bootstrap`. Direct installation stops before writing. Use a separate Git worktree for each concurrent writer and a temporary HOME for installation tests.
 
 Use `~/.local/bin/ai-task assist`. Share one private directory across owners of the same task. These commands compute locally and preview offline. The preview requires `doubao` alongside the command.
 
 ```bash
 SESSION=$(mktemp -d /tmp/ai-assist.XXXXXXXX)
 ai-task assist filter --contract examples/validation/filter.json --session "$SESSION"
-printf '%s' 'A synthetic queue receives A then B. Which item leaves first under FIFO?' |
-  ai-task assist quick --data synthetic --session "$SESSION"
+printf '%s' 'Which boundary cases distinguish eviction from rejection in a two-item queue?' |
+  ai-task assist cases --data synthetic --session "$SESSION"
 ```
 
 Only after explicit approval for Doubao and the input class, append `--send-doubao "$FINGERPRINT"` to the identical preview command. The fingerprint binds the session, question, client, route and validation inputs. Submit only independently written public or synthetic text up to 4096 bytes. The heuristic cannot identify all confidential information. Never send private material. Client switching is disabled.

@@ -57,6 +57,22 @@ def inspect(plan):
     return 'available' if found else 'check-path'
 
 
+def require_manager(marker):
+    """A managed target accepts writes only under the inherited DevEnv lock."""
+    if not os.path.lexists(marker):
+        return
+    try:
+        import fcntl
+        fd = int(os.environ['DEVENV_LOCK_FD'])
+        lock = json.loads(marker.read_text(encoding='utf-8'))['lock']
+        if fd > 2 and os.path.samestat(os.fstat(fd), os.stat(lock)):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+    except (ImportError, KeyError, TypeError, ValueError, OSError, OverflowError):
+        pass
+    raise ValueError('Managed by DevEnv. Use DevEnv bootstrap or an isolated test directory.')
+
+
 def deploy(plan):
     for path, expected in plan.items():
         status = state(path, expected)
@@ -98,6 +114,8 @@ def manage(args):
         return code
     if conflict:
         raise ValueError('Check existing files, platform and PATH before installing: ' + str(states))
+    if plan:
+        require_manager(next(iter(plan)).parent / '.ai-task.devenv')
     tools.install_selected({name: states[name] for name in clients})
     if not plan:
         return 0

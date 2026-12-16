@@ -796,12 +796,12 @@ def question():
     return text.strip()
 
 
-def route_plan(name, timeout, kind, contract_hash, checked=True):
+def route_plan(name, timeout, ref, contract_hash, checked=True):
     task = TASKS[name]
     timeout = task.timeout if timeout is None else timeout
     if not 1 <= timeout <= 300:
         raise ValueError('timeout must be between 1 and 300 seconds')
-    if contract_hash and kind != (name if name in ROBOTICS else 'numeric'):
+    if ref and ref.kind != (name if name in ROBOTICS else 'numeric'):
         raise ValueError('contract kind does not match task')
     if checked and name in ROBOTICS and not contract_hash:
         raise ValueError('robotics tasks require --contract')
@@ -862,16 +862,8 @@ def assist(args):
     client = tool.with_name('doubao')
     if not client.is_file() or not os.access(client, os.X_OK):
         raise Blocked('local_install_required')
-    # Preview binds the exact input bytes. Compute the reference only on send,
-    # before claiming an attempt and without reading a second copy from disk.
-    ref = kind = None
-    if raw:
-        if args.send_doubao is None:
-            kind = strict_object(raw)['kind']
-        else:
-            ref = reference(raw)
-            kind = ref.kind
-    plan = route_plan(name, args.timeout, kind, checksum)
+    ref = reference(raw) if raw else None
+    plan = route_plan(name, args.timeout, ref, checksum)
     if (plan['provider'] != 'doubao' or plan['model'] not in MODELS
             or plan['model'] == '9' or plan['effort'] not in ('low', 'high')):
         raise Blocked('unexpected_route')
@@ -899,9 +891,12 @@ def duplicate(name):
 
 
 def assist_main(argv):
+    if argv == ['--list']:
+        print(json.dumps(ASSIST_TASKS))
+        return 0
     parser = argparse.ArgumentParser(
         prog='ai-task assist', allow_abbrev=False,
-        description='Preview a public or synthetic Doubao question. Filter defaults to local.')
+        description='Preview a public or synthetic Doubao question. Filter defaults to local. Use assist --list to list supported routes offline.')
     parser.add_argument('route', choices=ASSIST_TASKS)
     parser.add_argument('--session', type=Path, required=True, help='same private mktemp -d for both skills')
     parser.add_argument('--remote', action='store_true', help='explicit optional filter assistance after local computation')
@@ -1101,7 +1096,7 @@ def main():
         parser.error('GLM is disabled. Use the configured Doubao route.')
     effort = args.effort or task.effort or 'low'
     try:
-        plan = route_plan(args.task, args.timeout, ref.kind if ref else None, contract_hash, args.plan or args.run)
+        plan = route_plan(args.task, args.timeout, ref, contract_hash, args.plan or args.run)
     except ValueError as exc:
         parser.error(str(exc))
     plan.update(provider=provider, model=model, effort=effort)
