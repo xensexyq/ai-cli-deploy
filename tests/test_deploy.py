@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,7 +14,8 @@ from unittest.mock import patch
 PACKAGE = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('configure', PACKAGE / 'configure.py')
 deploy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(deploy)
+with patch.object(sys, 'path', [str(PACKAGE), *sys.path]):
+    spec.loader.exec_module(deploy)
 
 
 class DeploymentTests(unittest.TestCase):

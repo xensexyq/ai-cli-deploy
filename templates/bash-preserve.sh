@@ -74,4 +74,19 @@ PY
 
 codexgpt() { _ai_cli_codex openai "$@"; }
 codexduck() { _ai_cli_codex duckcoding "$@"; }
-ai-status() { _ai_cli_codex status; }
+ai-status() {
+    if [[ "${1:-}" == --security-check ]]; then
+        shift
+        command ai-task security-check "$@"
+        return $?
+    fi
+    _ai_cli_codex status || return 1
+    local tool
+    for tool in doubao lark-cli ai-coworker ai-task; do
+        if type -P "$tool" >/dev/null; then
+            printf '%s: on PATH\n' "$tool"
+        else
+            printf '%s: not on PATH (optional)\n' "$tool"
+        fi
+    done
+}

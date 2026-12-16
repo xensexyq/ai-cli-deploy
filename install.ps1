@@ -6,12 +6,30 @@
 param(
     [switch]$SkipInstall,
     [switch]$NonInteractive,
+    [switch]$WithDoubao,
+    [switch]$Workflow,
+    [switch]$SecurityCheck,
+    [switch]$Online,
+    [switch]$Strict,
     [string]$CodexBaseUrl,
     [string]$ClaudeBaseUrl,
-    [string]$CodexModel
+    [string]$CodexModel,
+    [string]$Tools
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if (($SecurityCheck -or $Online -or $Strict) -and -not $Workflow) {
+    throw 'Security checks require -Workflow.'
+}
+if ($Workflow -and ($PSBoundParameters.ContainsKey('Tools') -or $WithDoubao -or $SkipInstall -or $CodexModel -or $CodexBaseUrl -or $ClaudeBaseUrl)) {
+    throw 'Workflow cannot be combined with tool or core deployment options.'
+}
+if ($WithDoubao -and ($SkipInstall -or $PSBoundParameters.ContainsKey('Tools'))) {
+    throw 'WithDoubao cannot be combined with Tools or SkipInstall.'
+}
+if ($PSBoundParameters.ContainsKey('Tools') -and (-not $Tools.Trim() -or $SkipInstall -or $CodexModel -or $CodexBaseUrl -or $ClaudeBaseUrl)) {
+    throw 'Specify a non-empty tool list without core deployment options.'
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:AI_CLI_REPO) { $env:AI_CLI_REPO } else { 'xensexyq/ai-cli-deploy' }
@@ -66,6 +84,12 @@ Move-Item -Path $src.FullName -Destination $Dest
 Remove-Item -Recurse -Force $tmp
 
 $setupArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Dest 'setup-windows.ps1'))
+if ($Workflow) { $setupArgs += @('-Workflow', '-Install') }
+if ($SecurityCheck) { $setupArgs += '-SecurityCheck' }
+if ($Online) { $setupArgs += '-Online' }
+if ($Strict) { $setupArgs += '-Strict' }
+if ($WithDoubao) { $setupArgs += '-WithDoubao' }
+if ($Tools) { $setupArgs += @('-Tools', $Tools, '-Install') }
 if ($SkipInstall) { $setupArgs += '-SkipInstall' }
 if ($NonInteractive) { $setupArgs += '-NonInteractive' }
 if ($CodexBaseUrl) { $setupArgs += @('-CodexBaseUrl', $CodexBaseUrl) }
@@ -76,6 +100,7 @@ Say '开始配置（在 PowerShell 7 中运行）'
 & (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source @setupArgs
 if ($LASTEXITCODE -ne 0) { throw "配置失败，退出码：$LASTEXITCODE" }
 
+if ($Tools -or $Workflow) { return }
 Write-Host ''
 Say '完成。之后请使用 PowerShell 7（开始菜单搜索 pwsh），然后执行：ai-status'
 Say '配置写入的是 PowerShell 7 的 $PROFILE，旧版 Windows PowerShell 5.1 中不可用。'

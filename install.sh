@@ -12,6 +12,14 @@ DEST="${AI_CLI_HOME:-$HOME/.local/share/ai-cli-deploy}"
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m错误：\033[0m%s\n' "$*" >&2; exit 1; }
 
+# The remote bootstrap downloads and replaces its own source tree. Never
+# represent this as a read-only check or start provisioning by accident.
+for arg in "$@"; do
+    case "$arg" in
+        --doctor|--dry-run) die 'Run read-only checks from a checkout using setup-linux.sh.' ;;
+    esac
+done
+
 [[ $EUID -ne 0 ]] || die '请以日常使用 CLI 的普通用户运行，不要使用 sudo/root。'
 command -v curl >/dev/null || die '请先安装 curl。'
 command -v tar >/dev/null || die '请先安装 tar。'
@@ -49,4 +57,7 @@ trap - EXIT
 say '开始配置'
 bash "$DEST/setup-linux.sh" "$@"
 
-say '完成。请执行：source ~/.bashrc && ai-status'
+case " $* " in
+    *" --workflow "*|*" --tools "*|*" --tools="*) ;;
+    *) say '完成。请执行：source ~/.bashrc && ai-status' ;;
+esac

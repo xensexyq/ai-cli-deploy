@@ -1,0 +1,1 @@
+{"kind":"numeric","v":[1,2,3],"atol":[0.001,0.001,0.01],"edge":["zero","positive"]}

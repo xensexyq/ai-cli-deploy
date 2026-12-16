@@ -14,6 +14,9 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 
+import ai_task
+import optional_tools
+
 try:
     import tomllib
 except ModuleNotFoundError:
@@ -253,18 +256,23 @@ def commit(plan):
         raise
 
 
-def install():
+def install(with_doubao=False):
     node, npm = shutil.which('node'), shutil.which('npm.cmd' if os.name == 'nt' else 'npm')
     if not node or not npm:
         raise ValueError('请先安装 Node.js 22+ 和 npm，或使用 --skip-install。')
     version = subprocess.check_output([node, '--version'], text=True).strip()
     if int(version.lstrip('v').split('.')[0]) < 22:
         raise ValueError('请先升级到 Node.js 22 或更新版本。')
-    for package in ('@openai/codex@latest', '@anthropic-ai/claude-code@latest'):
+    if with_doubao:
+        optional_tools.install_selected(optional_tools.inventory(['doubao']))
+    for package in optional_tools.CORE_NPM.values():
         subprocess.run([npm, 'install', '-g', package, '--include=optional'], check=True)
 
 
 def inspect_cli(profile, args):
+    import workflow
+    tools = optional_tools.inventory()
+    tools['ai-task'] = workflow.inspect(workflow.files())
     try:
         old, _ = read_profile(profile, args.shell)
         migrated = migrate_desktop_shortcuts(old, args.shell)
@@ -272,21 +280,27 @@ def inspect_cli(profile, args):
         if old.count(START) != old.count(END) or old.count(START) != len(BLOCK.findall(old)) or old.count(START) > 1:
             raise ValueError('unbalanced blocks in shell profile')
         missing = [name for name in ('codex', 'claude') if not shutil.which(name)]
+        if args.with_doubao and tools['doubao'] != 'available':
+            if tools['doubao'] != 'missing':
+                raise ValueError('Check the existing doubao executable and PATH before installing.')
+            missing.append('doubao')
         if missing or START not in old:
             status, detail = 'missing', 'configure AI CLI'
         elif migrated != old:
             status, detail = 'migration', 'migrate desktop shortcuts'
         else:
             status, detail = 'ready', 'AI CLI ready'
+        if args.with_doubao:
+            detail += ' | doubao: ' + tools['doubao']
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         status, detail, missing = 'conflict', str(exc), []
-    print(json.dumps(dict(component='ai-cli-deploy', status=status, detail=detail,
-                          missing=missing)) if args.json else detail)
-    return 3 if status == 'conflict' else int(args.doctor and status != 'ready')
+    report = dict(component='ai-cli-deploy', status=status, detail=detail, missing=missing, tools=tools)
+    code = 3 if status == 'conflict' else int(args.doctor and status != 'ready')
+    return ai_task.report_setup(args, report, detail, code)
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Codex 双 provider 和 DuckCoding Claude 一键配置')
+    parser = argparse.ArgumentParser(allow_abbrev=False, description='Codex 双 provider 和 DuckCoding Claude 一键配置')
     parser.add_argument('--shell', choices=['bash', 'powershell'], required=True)
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--skip-install', action='store_true')
@@ -297,13 +311,41 @@ def main():
     parser.add_argument('--claude-base-url')
     parser.add_argument('--codex-model')
     parser.add_argument('--migrate-desktop-shortcuts', action='store_true')
-    parser.add_argument('--dry-run', action='store_true', help='preview --migrate-desktop-shortcuts')
+    parser.add_argument('--dry-run', action='store_true', help='preview setup, tool selection or migration without writing files')
     parser.add_argument('--doctor', action='store_true')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--install', action='store_true')
+    parser.add_argument('--with-doubao', action='store_true',
+                        help='include Doubao CLI in the regular Codex and Claude setup or check')
+    parser.add_argument('--security-check', action='store_true', help='include local Feishu authorization checks')
+    parser.add_argument('--online', action='store_true', help='verify Feishu metadata and connector status')
+    parser.add_argument('--strict', action='store_true', help='fail on incomplete security evidence')
+    parser.add_argument('--workflow', action='store_true',
+                        help='deploy five CLIs and ai-task without changing provider settings')
+    parser.add_argument('--tools', metavar='LIST',
+                        help='only manage ai-task,doubao,lark-cli,ai-coworker (comma separated). Requires --install to write')
     args = parser.parse_args()
+    if args.security_check or args.online or args.strict:
+        if (args.dry_run or args.tools is not None or args.migrate_desktop_shortcuts
+                or not (args.doctor or (args.workflow and args.install))):
+            parser.error('security options require --doctor or --workflow --install')
+        args.security_check = True
     if args.json and not (args.doctor or args.dry_run):
         parser.error('--json requires --doctor or --dry-run')
+    if args.with_doubao and (args.tools is not None or args.skip_install or args.migrate_desktop_shortcuts):
+        parser.error('--with-doubao cannot be combined with --tools, --skip-install or --migrate-desktop-shortcuts')
+    if args.workflow and (args.tools is not None or args.with_doubao):
+        parser.error('--workflow cannot be combined with --tools or --with-doubao')
+    if args.tools is not None or args.workflow:
+        if args.skip_install or args.preserve_settings or args.migrate_desktop_shortcuts or any(
+                value is not None for value in (args.codex_base_url, args.claude_base_url, args.codex_model)):
+            parser.error('tool and workflow deployment is independent of core CLI configuration')
+        if sum((args.doctor, args.dry_run, args.install)) != 1:
+            parser.error('select exactly one of --doctor, --dry-run or --install with --tools or --workflow')
+        import workflow
+        sys.exit(workflow.manage(args))
+    if args.install:
+        parser.error('--install requires --tools or --workflow')
     if args.preserve_settings and (
         args.migrate_desktop_shortcuts or args.codex_base_url is not None
         or args.claude_base_url is not None or args.codex_model is not None
@@ -330,7 +372,7 @@ def main():
                    claude_url=args.claude_base_url, model=args.codex_model,
                    non_interactive=args.non_interactive, preserve_settings=args.preserve_settings)
     if not args.skip_install:
-        install()
+        install(args.with_doubao)
     commit(plan)
     if args.preserve_settings:
         print('配置完成。执行 source ~/.bashrc 加载命令。')

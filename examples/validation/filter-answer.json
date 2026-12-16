@@ -1,0 +1,10 @@
+{
+  "v": [1.111111111, 0.555555556, 1.111111111, 0.805555556,
+        1.111111111, 1.055555556, -0.084337349, 0.566265060,
+        1.777777778, 38.438438438, 1.933065596, 0.566265060],
+  "edge": ["update","predict_only"],
+  "method": "Pminus=P+Q, S=Pminus+R. Update only if NIS<=9. Missing or rejected samples keep the prediction.",
+  "check": "Compare the Joseph update against Pminus*R/S within 1e-5. P must remain nonnegative.",
+  "actions": ["update","predict_only","reject","update"],
+  "update_when": "nis_le_gate"
+}

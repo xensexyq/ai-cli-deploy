@@ -7,4 +7,4 @@ set -euo pipefail
 set +x
 command -v python3 >/dev/null || { echo '请先安装 Python 3.8 或更新版本。' >&2; exit 1; }
 deploy_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$deploy_dir/configure.py" --shell bash "$@"
+exec python3 -B "$deploy_dir/configure.py" --shell bash "$@"

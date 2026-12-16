@@ -31,8 +31,21 @@ codex() { codexgpt "$@"; }
 
 # 只检查本地配置，不联网、不显示密钥。
 ai-status() {
+    if [[ "${1:-}" == --security-check ]]; then
+        shift
+        command ai-task security-check "$@"
+        return $?
+    fi
     [[ -n "${DUCKCODING_API_KEY:-}" ]] && echo 'Codex DuckCoding key：已配置' || echo 'Codex DuckCoding key：未配置'
     [[ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]] && echo 'Claude key：已配置' || echo 'Claude key：未配置'
     echo "DuckCoding Codex 模型：${DUCKCODING_CODEX_MODEL:-gpt-6.1-sol}"
     echo "Claude 接口：${ANTHROPIC_BASE_URL:-未配置}"
+    local tool
+    for tool in doubao lark-cli ai-coworker ai-task; do
+        if type -P "$tool" >/dev/null; then
+            printf '%s: on PATH\n' "$tool"
+        else
+            printf '%s: not on PATH (optional)\n' "$tool"
+        fi
+    done
 }

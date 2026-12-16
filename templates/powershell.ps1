@@ -64,8 +64,17 @@ function codex { codexgpt @args }
 
 # 只检查本地配置，不联网、不显示密钥。
 function ai-status {
+    if ($args.Count -gt 0 -and $args[0] -eq '--security-check') {
+        $options = @($args | Select-Object -Skip 1)
+        & ai-task security-check @options
+        return
+    }
     Write-Host ('Codex DuckCoding key：' + $(if ($env:DUCKCODING_API_KEY) { '已配置' } else { '未配置' }))
     Write-Host ('Claude key：' + $(if ($env:ANTHROPIC_AUTH_TOKEN) { '已配置' } else { '未配置' }))
     Write-Host ('DuckCoding Codex 模型：' + $(if ($env:DUCKCODING_CODEX_MODEL) { $env:DUCKCODING_CODEX_MODEL } else { 'gpt-6.1-sol' }))
     Write-Host ('Claude 接口：' + $(if ($env:ANTHROPIC_BASE_URL) { $env:ANTHROPIC_BASE_URL } else { '未配置' }))
+    foreach ($tool in @('doubao', 'lark-cli', 'ai-coworker', 'ai-task')) {
+        $state = if (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue) { 'on PATH' } else { 'not on PATH (optional)' }
+        Write-Host ("${tool}: " + $state)
+    }
 }
