@@ -176,7 +176,9 @@ for name in ['codex', 'claude', 'doubao', 'lark-cli']:
             raw = json.dumps({'result': {'models': models}})
             self.stub('doubao', f'import sys\nassert sys.argv[1:] == ["model", "list", "--json"]\nprint({raw!r})')
         mock_catalog()
-        self.assertEqual(self.invoke('ai-task', '--check-models').count('OK '), 12)
+        listing = self.invoke('ai-task', '--check-models')
+        self.assertIn('OK quick -> doubao / DeepSeek V4.1 Flash', listing)
+        self.assertEqual(listing.count('OK '), sum(t.provider == 'doubao' for t in ai_task.TASKS.values()))
         models[0]['efforts'] = ['low']
         models[1]['name'] = 'changed'
         del models[2]

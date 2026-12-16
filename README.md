@@ -199,7 +199,7 @@ bash setup-linux.sh --tools ai-coworker --install
 
 | 任务 | 推荐客户端和模型 | 推理强度 |
 | --- | --- | --- |
-| `logs` / `script` | Doubao · DeepSeek V4.1 Flash | low / high |
+| `quick` / `logs` / `script` | Doubao · DeepSeek V4.1 Flash | low / low / high |
 | `notes` | Doubao · 豆包 2.2 Turbo | low |
 | `docs` | Doubao · Kimi K3.1 Pro 高速 | low |
 | `cases` / `review` / `compare` | Doubao · Kimi K3.1 Pro | high |
@@ -223,13 +223,15 @@ PowerShell 7 可用 `Get-Content -Raw -Encoding utf8 approved.txt | ai-task logs
 
 #### 技能共用的受限辅助
 
+由当前 Codex 负责项目开发和验证。已获授权的独立简单问题直接用 `assist quick`（DeepSeek V4.1 Flash），需要边界用例或审查时选 `cases` 或 `review`（Kimi K3.1 Pro High），数学反例用 `algorithm`（DeepSeek V4 Pro High）。每个问题只选一个，已有答案时不再调用。带校验文件的辅助预览只检查 JSON、类型并绑定内容，确认发送时才完整复算。无效参数在调用客户端前被拒绝。
+
 使用 `~/.local/bin/ai-task assist`，任务目录由首位使用者创建并在交接时沿用。下例只做本地计算与预览，第二条任务命令需要同目录下的 `doubao`。
 
 ```bash
 SESSION=$(mktemp -d /tmp/ai-assist.XXXXXXXX)
 ai-task assist filter --contract examples/validation/filter.json --session "$SESSION"
-printf '%s' 'A queue holds two items. Which boundary cases matter?' |
-  ai-task assist cases --data synthetic --session "$SESSION"
+printf '%s' 'A synthetic queue receives A then B. Which item leaves first under FIFO?' |
+  ai-task assist quick --data synthetic --session "$SESSION"
 ```
 
 只有用户明确授权豆包和输入类别后，才可在相同预览命令上追加 `--send-doubao "$FINGERPRINT"`。摘要取自预览，绑定会话、题面、客户端、路由和校验参数。仅接受独立编写的公开或合成文本，最多 4096 字节。敏感特征检查无法判定商业机密。不得发送内部资料。默认不联网预览，禁用客户端切换。
@@ -238,7 +240,7 @@ printf '%s' 'A queue holds two items. Which boundary cases matter?' |
 
 #### 机器人算法与本地校验
 
-运动学默认选择 Kimi，坐标变换默认选择 DeepSeek。滤波先在本地计算。单次预算为 `logs` 和 `notes` 60 秒，`kinematics` 240 秒，`algorithm` 和 `filter` 180 秒，其他 120 秒。可在首次尝试前用 `--timeout 1..300` 调整。超时返回 124，不自动重试或切换模型。
+运动学默认选择 Kimi，坐标变换默认选择 DeepSeek。滤波先在本地计算。单次预算为 `quick`、`logs` 和 `notes` 60 秒，`kinematics` 240 秒，`algorithm` 和 `filter` 180 秒，其他 120 秒。可在首次尝试前用 `--timeout 1..300` 调整。超时返回 124，不自动重试或切换模型。
 
 在仓库根目录运行以下命令可离线计算、查看统计和检查已有答案。
 

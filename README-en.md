@@ -183,7 +183,7 @@ bash setup-linux.sh --tools ai-coworker --install
 
 | Task | Recommended client and model | Effort |
 | --- | --- | --- |
-| `logs` / `script` | Doubao · DeepSeek V4.1 Flash | low / high |
+| `quick` / `logs` / `script` | Doubao · DeepSeek V4.1 Flash | low / low / high |
 | `notes` | Doubao · 豆包 2.2 Turbo | low |
 | `docs` | Doubao · Kimi K3.1 Pro 高速 | low |
 | `cases` / `review` / `compare` | Doubao · Kimi K3.1 Pro | high |
@@ -207,13 +207,15 @@ In PowerShell 7 use `Get-Content -Raw -Encoding utf8 approved.txt | ai-task logs
 
 #### Restricted assistance for skills
 
+Codex owns development and verification. For authorized standalone questions use `assist quick` (DeepSeek V4.1 Flash), `cases` or `review` (Kimi K3.1 Pro High) for edge cases or review, and `algorithm` (DeepSeek V4 Pro High) for math. Choose one and reuse its result. Assistance previews check JSON and kind and bind the exact contract. Compute the reference at dispatch. Invalid inputs stop before any client call.
+
 Use `~/.local/bin/ai-task assist`. Share one private directory across owners of the same task. These commands compute locally and preview offline. The preview requires `doubao` alongside the command.
 
 ```bash
 SESSION=$(mktemp -d /tmp/ai-assist.XXXXXXXX)
 ai-task assist filter --contract examples/validation/filter.json --session "$SESSION"
-printf '%s' 'A queue holds two items. Which boundary cases matter?' |
-  ai-task assist cases --data synthetic --session "$SESSION"
+printf '%s' 'A synthetic queue receives A then B. Which item leaves first under FIFO?' |
+  ai-task assist quick --data synthetic --session "$SESSION"
 ```
 
 Only after explicit approval for Doubao and the input class, append `--send-doubao "$FINGERPRINT"` to the identical preview command. The fingerprint binds the session, question, client, route and validation inputs. Submit only independently written public or synthetic text up to 4096 bytes. The heuristic cannot identify all confidential information. Never send private material. Client switching is disabled.
@@ -222,7 +224,7 @@ An empty marker reserves a question across routes before dispatch. Timeout, inva
 
 #### Robotics and local checks
 
-Kinematics defaults to Kimi and transforms to DeepSeek. Compute filters locally first. A single attempt gets 60 seconds for `logs` and `notes`, 240 for `kinematics`, 180 for `algorithm` and `filter`, and 120 otherwise. Override with `--timeout 1..300` before dispatch. Timeout exits 124 without retry or fallback.
+Kinematics defaults to Kimi and transforms to DeepSeek. Compute filters locally first. A single attempt gets 60 seconds for `quick`, `logs` and `notes`, 240 for `kinematics`, 180 for `algorithm` and `filter`, and 120 otherwise. Override with `--timeout 1..300` before dispatch. Timeout exits 124 without retry or fallback.
 
 Compute locally, inspect statistics and validate an existing answer offline from the checkout.
 

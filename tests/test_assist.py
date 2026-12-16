@@ -89,7 +89,7 @@ print(answer.read_text() if answer.exists() else 'untrusted draft')
         self.assertFalse(list(self.session.iterdir()))
 
     def test_route_environment_and_working_directory(self):
-        expected = dict(cases=('5102', 'high'), logs=('5101', 'low'), review=('5102', 'high'),
+        expected = dict(quick=('5101', 'low'), cases=('5102', 'high'), logs=('5101', 'low'), review=('5102', 'high'),
                         algorithm=('5577991426', 'high'), compare=('5102', 'high'),
                         vision=('12259585282', 'high'), script=('5101', 'high'))
         routes = list(expected)
@@ -124,6 +124,28 @@ print(answer.read_text() if answer.exists() else 'untrusted draft')
             if body:
                 self.assertNotIn(body, json.dumps(result).encode())
         self.assertFalse(self.calls.exists())
+
+    def test_quick_handoff_skips_repeated_work(self):
+        p = self.call('quick')
+        self.assertEqual((p['model'], p['effort'], p['timeout']), ('5101', 'low', 60))
+        self.assertFalse(self.calls.exists())
+        self.call('quick', send=p['fingerprint'])
+        # The second owner needs neither a client nor reference inputs.
+        self.client.unlink()
+        result = self.call('transform', extra=['--contract', self.home / 'absent'])
+        self.assertEqual(result, {'status': 'already_attempted', 'sent': False})
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_preview_defers_math_but_bad_inputs_cannot_dispatch(self):
+        contract = self.home / 'bad.json'
+        contract.write_text('{"kind":"transform"}')
+        opts = ['--contract', contract]
+        self.call('kinematics', extra=opts, code=2)
+        preview = self.call('transform', extra=opts)
+        self.assertTrue(preview['validation_required'])
+        self.call('transform', extra=opts, send=preview['fingerprint'], code=2)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(list(self.session.iterdir()))
 
     def test_concurrent_handoff_across_owners_and_routes(self):
         tokens = {r: self.call(r)['fingerprint'] for r in ('cases', 'review')}

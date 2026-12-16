@@ -38,6 +38,7 @@ MODELS = {
     '9': 'Auto',
 }
 TASKS = {
+    'quick': Task('简短回答这个独立问题。只给结论和必要依据，信息不足时说明缺口。', model='5101', effort='low', timeout=60),
     'logs': Task('按失败原因汇总测试日志，保留用例、错误原文和位置。区分失败、跳过和未执行。', model='5101', effort='low', timeout=60),
     'notes': Task('按项目整理进展、风险、待确认项。区分已实现与已验证，缺少证据的结论留空。', model='seed-2-2-preview', effort='low', timeout=60),
     'docs': Task('润色技术文档，保留标识符、命令、数值、单位与适用版本。输出修订稿。', model='9878038274', effort='low'),
@@ -762,7 +763,7 @@ def stats_main(argv):
 
 
 # Restricted assistance shares the task configuration but never accepts provider overrides.
-ASSIST_TASKS = ('logs', 'cases', 'vision', 'script', 'review', 'compare', 'algorithm', *ROBOTICS)
+ASSIST_TASKS = ('quick', 'logs', 'cases', 'vision', 'script', 'review', 'compare', 'algorithm', *ROBOTICS)
 LIMIT = 4096
 # Defense in depth for manually composed questions. Cannot determine confidentiality.
 SENSITIVE = re.compile(
@@ -795,14 +796,14 @@ def question():
     return text.strip()
 
 
-def route_plan(name, timeout, ref, contract_hash, checked=True):
+def route_plan(name, timeout, kind, contract_hash, checked=True):
     task = TASKS[name]
     timeout = task.timeout if timeout is None else timeout
     if not 1 <= timeout <= 300:
         raise ValueError('timeout must be between 1 and 300 seconds')
-    if ref and ref.kind != (name if name in ROBOTICS else 'numeric'):
+    if contract_hash and kind != (name if name in ROBOTICS else 'numeric'):
         raise ValueError('contract kind does not match task')
-    if checked and name in ROBOTICS and not ref:
+    if checked and name in ROBOTICS and not contract_hash:
         raise ValueError('robotics tasks require --contract')
     return dict(task=name, provider=task.provider, model=task.model, effort=task.effort,
                 timeout=timeout, contract=contract_hash)
@@ -819,10 +820,17 @@ def assist(args):
     tool = Path.home() / '.local/bin/ai-task'
     if tool.is_symlink() or not tool.is_file() or not tool.samefile(__file__):
         raise Blocked('local_install_required')
-    version = digest(tool.read_bytes())
     name = args.route
     if args.remote and name != 'filter':
         raise Blocked('remote_flag_only_for_filter')
+    if name != 'filter' or args.remote:
+        if not args.data:
+            raise Blocked('classification_required')
+        text = question()
+        marker = directory / digest(unicodedata.normalize('NFC', text).encode('utf-8'))
+        if marker.exists():
+            return duplicate(name)
+    version = digest(tool.read_bytes())
     raw = contract_bytes(args.contract) if args.contract else None
     checksum = digest(raw) if raw else None
     if name == 'filter':
@@ -850,18 +858,20 @@ def assist(args):
                 os.close(fd)
         if not receipt.is_file() or receipt.is_symlink():
             raise Blocked('local_filter_required')
-    if not args.data:
-        raise Blocked('classification_required')
-    text = question()
     body = text.encode('utf-8')
-    marker = directory / digest(unicodedata.normalize('NFC', text).encode('utf-8'))
-    if marker.exists():
-        return duplicate(name)
     client = tool.with_name('doubao')
     if not client.is_file() or not os.access(client, os.X_OK):
         raise Blocked('local_install_required')
-    ref = reference(raw) if raw else None
-    plan = route_plan(name, args.timeout, ref, checksum)
+    # Preview binds the exact input bytes. Compute the reference only on send,
+    # before claiming an attempt and without reading a second copy from disk.
+    ref = kind = None
+    if raw:
+        if args.send_doubao is None:
+            kind = strict_object(raw)['kind']
+        else:
+            ref = reference(raw)
+            kind = ref.kind
+    plan = route_plan(name, args.timeout, kind, checksum)
     if (plan['provider'] != 'doubao' or plan['model'] not in MODELS
             or plan['model'] == '9' or plan['effort'] not in ('low', 'high')):
         raise Blocked('unexpected_route')
@@ -872,7 +882,7 @@ def assist(args):
     if args.send_doubao is None:
         return dict(status='preview', provider='doubao', route=name, data=args.data, size=len(body),
                     fingerprint=fingerprint, sent=False, model=plan['model'], effort=plan['effort'],
-                    timeout=plan['timeout'], validation_required=bool(ref))
+                    timeout=plan['timeout'], validation_required=bool(raw))
     if args.send_doubao != fingerprint:
         raise Blocked('preview_mismatch')
     # A timeout or ambiguous result consumes this attempt across all routes.
@@ -1091,7 +1101,7 @@ def main():
         parser.error('GLM is disabled. Use the configured Doubao route.')
     effort = args.effort or task.effort or 'low'
     try:
-        plan = route_plan(args.task, args.timeout, ref, contract_hash, args.plan or args.run)
+        plan = route_plan(args.task, args.timeout, ref.kind if ref else None, contract_hash, args.plan or args.run)
     except ValueError as exc:
         parser.error(str(exc))
     plan.update(provider=provider, model=model, effort=effort)
